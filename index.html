@@ -598,13 +598,14 @@ function nubeLSset(o) { try { localStorage.setItem(KN, JSON.stringify(Object.ass
 function soloLectura() { return false; }
 function esPlaya() { return NUBE.rol === 'playa'; }
 function enNube() { return NUBE.rol === 'admin' || NUBE.rol === 'playa'; }
+var RECIBI = {}; // "recibí mi sobre": 'idPago|idEmpleado' -> fecha y hora
 function api(metodo, q, cuerpo, cred) {
   var h = { 'content-type': 'application/json' }, u = cred ? cred.u : NUBE.usuario, c = cred ? cred.c : NUBE.clave;
   if (c) { h['x-clave'] = encodeURIComponent(c); h['x-usuario'] = u || ''; }
   var ctl = window.AbortController ? new AbortController() : null, tt = ctl ? setTimeout(function () { ctl.abort(); }, 30000) : 0;
   return fetch('api/datos' + (q ? '?' + q : ''), { method: metodo, headers: h, body: cuerpo ? JSON.stringify(cuerpo) : undefined, cache: 'no-store', signal: ctl ? ctl.signal : undefined })
     .catch(function (e) { clearTimeout(tt); throw e && e.name === 'AbortError' ? new Error('La nube no respondió a tiempo (failed fetch). Revisá internet y probá de nuevo.') : e; })
-    .then(function (r) { clearTimeout(tt); return r.json().catch(function () { return {}; }).then(function (j) { j._st = r.status; if (j.ahora) { var t = Date.parse(String(j.ahora).replace(' ', 'T') + '-03:00'); if (!isNaN(t)) DESFASE = t - Date.now(); } return j; }); });
+    .then(function (r) { clearTimeout(tt); var _r = r; return r.json().catch(function () { return {}; }).then(function (j) { j._st = r.status; if (j.ahora) { var t = Date.parse(String(j.ahora).replace(' ', 'T') + '-03:00'); if (!isNaN(t)) DESFASE = t - Date.now(); } if (j && j.recibi && typeof j.recibi === 'object') RECIBI = j.recibi; return j; }); });
 }
 function nubeIniciar() {
   if (!/^https?:$/.test(location.protocol)) return Promise.resolve();
@@ -1124,6 +1125,8 @@ function chipsPeriodo(F, alCambiar, conTodo) {
 
 /* ---------- navegación */
 var ICO = {
+  cierre: '<path d="M9 11l3 3 8-8"/><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M8 2v4M16 2v4"/>',
+  turnos: '<path d="M3 3v18h18"/><rect x="7" y="11" width="3" height="6"/><rect x="12" y="7" width="3" height="10"/><rect x="17" y="13" width="3" height="4"/>',
   inicio: '<path d="M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/>',
   cargar: '<path d="M12 5v14M5 12h14"/>',
   entregar: '<rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="3"/><path d="M6 12h.01M18 12h.01"/>',
@@ -1136,7 +1139,7 @@ var ICO = {
   ajustes: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>',
 };
 function ico(n) { return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + ICO[n] + '</svg>'; }
-var MENU = [['inicio', 'Inicio'], ['paquete', 'Armar entrega'], ['paquetes', 'Control de paquetes'], ['entregar', 'Pagar propinas'], ['caja', 'Caja'], ['reportes', 'Reportes WhatsApp'], ['historial', 'Historial'], null, ['empleados', 'Empleados'], ['ajustes', 'Ajustes']];
+var MENU = [['inicio', 'Inicio'], ['cierre', 'Cierre semanal'], ['paquete', 'Armar entrega'], ['paquetes', 'Control de paquetes'], ['turnos', 'Análisis por turno'], ['entregar', 'Pagar propinas'], ['caja', 'Caja'], ['reportes', 'Reportes WhatsApp'], ['historial', 'Historial'], null, ['empleados', 'Empleados'], ['ajustes', 'Ajustes']];
 var ACT = 'inicio', F = {}, sucio = null;
 function menu() {
   var PERM = ['inicio', 'caja', 'reportes', 'historial', 'ajustes'];
@@ -1146,7 +1149,7 @@ function menu() {
 }
 function ir(p) {
   if (sucio && sucio()) { confirmar('Cambios sin guardar', '<p>Hay importes que todavía no guardaste. ¿Salir igual?</p>', 'Salir sin guardar', 'dan s').then(function (ok) { if (ok) { sucio = null; ir(p); } }); return; }
-  if (esPlaya()) p = 'paquete'; // PLAYA solo arma paquetes
+  if (esPlaya() && ['paquete', 'cadauno', 'recibi'].indexOf(p) < 0) p = 'paquete'; // PLAYA: arma paquetes, ve lo de cada uno y firma que recibió
   if (p === 'cargar') p = 'paquete'; // ya no hay carga a mano: las propinas entran solo por los paquetes
   else if (p === 'playa') p = 'inicio';
   sucio = null; ACT = p; menu(); $('#acts').innerHTML = '';
@@ -1179,6 +1182,7 @@ function pInicio() {
   var pend = paqPendientes();
   if (pend.length) h += '<div class="banner warn">📦 <div><b>' + pend.length + ' paquete' + (pend.length === 1 ? '' : 's') + ' pendiente' + (pend.length === 1 ? '' : 's') + ' de revisar</b> (' + $m(pend.reduce(function (a, q) { return a + totalEfectivo(q); }, 0)) + ', ya sumado a la caja). <button class="btn sm" id="bPend" style="margin-left:8px">Revisar</button></div></div>';
   h += bannerCumples(false);
+  if (!soloLectura() && tieneDatos(D) && !respaldoAlDia()) h += '<div class="banner info">💾 <div><b>Respaldo semanal:</b> descargá una copia completa a tu PC (guardala en OneDrive o en un pendrive). ' + (enNube() ? 'La nube además guarda sola una copia completa por semana durante un año. ' : '') + '<button class="btn sm" id="bResp" style="margin-left:6px">💾 Descargar copia</button></div></div>';
   if (!soloLectura() && !x.inicial && !D.entregas.length) h += '<div class="banner info">💰 <div>¿Ya tenés plata de propinas en la caja? <a href="#" id="bIni" style="font-weight:700;color:inherit">Cargá el saldo inicial</a> para que se sume a lo que se reparte.</div></div>';
   h += '<div class="grid g3 stagger">';
   h += '<div class="card hero"><div class="l">En caja para repartir</div><div class="v" data-cnt="' + x.caja + '">$ 0</div><div class="row"><div><span>Saldo inicial</span><b>' + $m(x.inicial) + '</b></div><div><span>Propinas (paquetes)</span><b>' + $m(x.propinas) + '</b></div>' + (x.ajustes ? '<div><span>Ajustes por arqueo</span><b>' + (x.ajustes > 0 ? '+' : '') + $m(x.ajustes) + '</b></div>' : '') + '<div><span>Ya pagado</span><b>' + $m(x.entregado) + '</b></div>' + (x.regalos ? '<div><span>Regalos 🎂</span><b>' + $m(x.regalos) + '</b></div>' : '') + '</div></div>';
@@ -1200,6 +1204,7 @@ function pInicio() {
   $('#view').innerHTML = h;
   engancharCarpeta($('#view')); engancharRegalos($('#view'));
   if ($('#bIni')) $('#bIni').onclick = function (ev) { ev.preventDefault(); ir('caja'); };
+  if ($('#bResp')) $('#bResp').onclick = function () { exportarJSON(); setTimeout(refrescar, 400); };
   if ($('#bPend')) $('#bPend').onclick = function () { F.pqs = Object.assign(F.pqs || {}, { tab: 'lista', pend: true }); ir('paquetes'); };
   $$('[data-dia]').forEach(function (s) { s.onclick = function () { if (soloLectura()) { F.rep = Object.assign(F.rep || {}, { tipo: 'diario', f: s.dataset.dia }); ir('reportes'); return; } F.rep = Object.assign(F.rep || {}, { tipo: 'diario', f: s.dataset.dia }); ir('reportes'); }; });
   $$('[data-en]').forEach(function (li) { li.onclick = function () { verReporte(reporteEntrega(D.entregas.find(function (x) { return x.id === li.dataset.en; }))); }; });
@@ -1211,7 +1216,7 @@ function pInicio() {
 var PL = null; // datos del usuario PLAYA (los arma el servidor: empleados, día de hoy y acumulados)
 function refrescarPlaya() {
   return api('GET').then(function (j) {
-    if (j._st === 200) { PL = j; NUBE.ultimo = ahora(); if (j.ahora) DESFASE = Date.parse(j.ahora.replace(' ', 'T') + '-03:00') - Date.now(); NUBE.estado = 'ok'; if ((ACT === 'playa' || ACT === 'paquete') && !document.querySelector('.ov')) refrescar(); return true; }
+    if (j._st === 200) { PL = j; NUBE.ultimo = ahora(); if (j.ahora) DESFASE = Date.parse(j.ahora.replace(' ', 'T') + '-03:00') - Date.now(); NUBE.estado = 'ok'; if (['playa', 'paquete', 'cadauno', 'recibi'].indexOf(ACT) >= 0 && !document.querySelector('.ov')) refrescar(); return true; }
     if (j._st === 401) { NUBE.rol = ''; nubeLSset({ clave: '' }); pedirClave('Volvé a ingresar la contraseña.', 'playa'); }
     return false;
   }, function () { toast('Sin conexión. Revisá internet.', 'err'); return false; });
@@ -1361,13 +1366,15 @@ function comprobanteEntrega(en) {
   var h = cabComprobante('Comprobante de entrega de propinas', [['N° de entrega', en.n], ['Fecha de entrega', dmy(en.f)], ['Período', en.d || en.h ? textoPeriodo(en.d, en.h) : '—']]) +
     (en.anulada ? '<p style="color:#b91c1c;font-weight:700">ENTREGA ANULADA el ' + esc(dmy(en.anulFecha)) + ': ' + esc(en.anulMotivo) + '</p>' : '') +
     '<table><thead><tr><th>Empleado</th><th>Legajo</th><th>Días</th><th>Importe</th><th>Firma</th></tr></thead><tbody>' +
-    items.map(function (i) { var m = emp(i.p); return '<tr><td>' + esc(m.nombre) + '</td><td>' + esc(m.legajo || '') + '</td><td class="n">' + (i.dias || '') + '</td><td class="n">' + $m(i.c) + '</td><td class="f"></td></tr>'; }).join('') +
+    items.map(function (i) { var m = emp(i.p), ts = recibio(en.id, i.p); return '<tr><td>' + esc(m.nombre) + '</td><td>' + esc(m.legajo || '') + '</td><td class="n">' + (i.dias || '') + '</td><td class="n">' + $m(i.c) + '</td><td class="f" data-firma="' + esc(i.p) + '" style="padding:2px 6px">' + (ts ? '<div style="font-size:9px;color:#555">Recibió ' + dmy(ts) + ' ' + String(ts).slice(11, 16) + '</div>' : '') + '</td></tr>'; }).join('') +
     '<tr class="tot"><td colspan="3">TOTAL ENTREGADO (' + items.length + ' empleados)</td><td class="n">' + $m(en.total) + '</td><td></td></tr></tbody></table>' +
     '<table style="width:auto;min-width:50%"><tbody>' + (en.sobrante ? '<tr><td>Sobrante del redondeo (queda en caja)</td><td class="n">' + $m(en.sobrante) + '</td></tr>' : '') + (en.cajaDespues != null ? '<tr><td>Queda en caja</td><td class="n">' + $m(en.cajaDespues) + '</td></tr>' : '') + '</tbody></table>' +
     (en.nota ? '<p>Observación: ' + esc(en.nota) + '</p>' : '') +
     '<div class="firmas"><div>Entregó: ' + esc(en.quien || adminNombre()) + '</div><div>Controló</div></div>' +
     (en.anulada || !items.some(function (i) { return i.c > 0; }) ? '' : '<div class="pie">Impreso el ' + dmy(ahora()) + ' ' + ahora().slice(11, 16) + ' · Sistema de propinas · ' + esc(D.config.empresa.nombre) + '</div>' + talonesEntrega(en, items));
-  return imprimir('Comprobante ' + en.n, h);
+  var w = imprimir('Comprobante ' + en.n, h);
+  if (w && items.some(function (i) { return recibio(en.id, i.p); })) traerFirmas(en.id).then(function (fs) { try { Object.keys(fs).forEach(function (p) { var c = w.document.querySelector('[data-firma="' + p + '"]'); if (c) c.insertAdjacentHTML('afterbegin', '<img src="' + fs[p] + '" style="height:34px;max-width:150px;display:block">'); }); } catch (e) { /* ventana cerrada */ } });
+  return w;
 }
 function comprobanteDia(f) {
   var por = {}, n = {};
@@ -1500,7 +1507,11 @@ function imprimirTicket(html) {
   var d = fr.contentWindow.document; d.open(); d.write(html); d.close();
   setTimeout(function () { try { if (!window.__sinImprimir) { fr.contentWindow.focus(); fr.contentWindow.print(); } } catch (e) { toast('No se pudo abrir la impresión: ' + e.message, 'err'); } setTimeout(function () { fr.remove(); }, 60000); }, 300);
 }
-function tabsPlaya(act) { return false ? '<div class="tabs"><a data-pt="playa" class="' + (act === 'playa' ? 'on' : '') + '">✍️ Cargar propinas</a><a data-pt="paquete" class="' + (act === 'paquete' ? 'on' : '') + '">📦 Armar entrega</a></div>' : ''; }
+function tabsPlaya(act) {
+  if (!esPlaya()) return '';
+  var u = pagosVisibles().slice(-1)[0], pend = u ? u.items.filter(function (x) { return x.c > 0 && !recibio(u.id, x.p); }).length : 0;
+  return '<div class="tabs" style="margin-bottom:16px">' + [['paquete', '📦 Armar entrega'], ['cadauno', '👥 Propinas de cada uno'], ['recibi', '✍️ Recibí mi sobre' + (pend ? ' <span class="pill warn" style="margin-left:4px">' + pend + '</span>' : '')]].map(function (t) { return '<a data-pt="' + t[0] + '" class="' + (act === t[0] ? 'on' : '') + '">' + t[1] + '</a>'; }).join('') + '</div>';
+}
 function engancharTabsPlaya() {
   $$('[data-pt]').forEach(function (a) { a.onclick = function () { ir(a.dataset.pt); }; });
   if ($('#plAct')) $('#plAct').onclick = function () { refrescarPlaya().then(function (ok) { if (ok) toast('Actualizado.', 'ok'); }); };
@@ -1542,16 +1553,32 @@ function cardAcumulado() {
     '<div class="tiny muted" style="margin:0 0 10px">Propinas que entraron en cada semana y mes (total de los paquetes):</div><div class="grid g2">' +
     tabla('POR SEMANA (LUNES A DOMINGO)', sem) + tabla('POR MES', mes) + '</div></div></div>';
 }
+var KBO = 'propinasBeraza.borrador';
+function leerBorrador() { try { return JSON.parse(localStorage.getItem(KBO) || 'null'); } catch (e) { return null; } }
+function guardarBorrador(st) { try { if (st.items && st.items.length) localStorage.setItem(KBO, JSON.stringify({ items: st.items.map(function (i) { return { p: i.p, v: i.v || '' }; }), desde: st.desde || Date.now(), turno: st.turnoIni || '' })); else localStorage.removeItem(KBO); } catch (e) { /* sin almacenamiento */ } }
+/** Avisos del paquete a medio armar: recuperado, abierto hace mucho, o empezado en otro turno. */
+function avisoPaq(st, fija) {
+  if (!st.items || !st.items.length) return '';
+  var L = [], min = st.desde ? Math.floor((Date.now() - st.desde) / 60000) : 0, n = turnoYFecha();
+  if (st.recuperado) L.push('📦 Se recuperó un paquete que quedó <b>a medio armar</b> (empezado a las ' + new Date(st.desde).toTimeString().slice(0, 5) + '). Revisalo y confirmalo, o vacialo.');
+  if (fija && st.turnoIni && n.turno !== st.turnoIni) L.push('⚠️ Este paquete se empezó en el turno <b>' + turnoNom(st.turnoIni) + '</b> y ya es turno <b>' + turnoNom(n.turno) + '</b>. Al confirmarlo queda en el turno ' + turnoNom(n.turno) + ': si es plata del turno anterior, avisale al administrador.');
+  if (min >= 15) L.push('⏰ Este paquete está abierto hace <b>' + min + ' minutos</b> sin confirmar. Si ya contaste la plata, tocá <b>Confirmar e imprimir</b>.');
+  return L.length ? '<div class="banner warn">' + L.join('<br>') + '</div>' : '';
+}
 function pPaquete() {
   var tf = turnoYFecha(), hoyR = esPlaya() && PL ? PL.hoy : hoy(), fija = esPlaya();
   var st = F.pq = F.pq || { fAuto: true, tAuto: true }; st.items = st.items || [];
+  if (!st.items.length && !st.chequeoBorr) { st.chequeoBorr = true; var bz = leerBorrador(); if (bz && bz.items && bz.items.length && Date.now() - bz.desde < 24 * 3600000) { st.items = bz.items; st.desde = bz.desde; st.turnoIni = bz.turno; st.recuperado = true; } }
+  if (st.items.length && !st.desde) { st.desde = Date.now(); st.turnoIni = tf.turno; st.avisado = false; }
+  if (!st.items.length) { st.desde = null; st.turnoIni = null; st.recuperado = false; }
+  guardarBorrador(st);
   // PLAYA: fecha y turno siempre automáticos según la hora. Administrador: automáticos salvo que los cambie a mano.
   if (fija || !st.f || st.fAuto) st.f = tf.f; if (fija || !st.turno || st.tAuto) st.turno = tf.turno;
   var maxF = tf.f > hoyR ? tf.f : hoyR; if (st.f > maxF) st.f = maxF;
   cab('📦 Armar entrega', 'Preparar paquete de propinas · ' + ((esPlaya() && PL && PL.empresa) || D.config.empresa.nombre) + ' · Playa', esPlaya() ? botonesPlaya() : '<button class="btn wa" data-rpaq>📲 Reporte WhatsApp</button><button class="btn" data-go="paquetes">Control de paquetes</button>');
   var emps = empleadosPaquete(), enPaq = {}; st.items.forEach(function (i) { enPaq[i.p] = 1; });
   var sT = segmento('qT', TURNOS, st.turno, function (v) { st.turno = v; st.tAuto = false; }, 'big');
-  var h = tabsPlaya('paquete') + '<div class="banner info">📦 <div>Contá el dinero, agregá a cada empleado con lo que le corresponde y confirmá. <b>El paquete suma a la caja de propinas</b> y queda <b>pendiente de revisión</b> del administrador. No es un pago.</div></div>' +
+  var h = tabsPlaya('paquete') + '<div id="qAviso">' + avisoPaq(st, fija) + '</div><div class="banner info">📦 <div>Contá el dinero, agregá a cada empleado con lo que le corresponde y confirmá. <b>El paquete suma a la caja de propinas</b> y queda <b>pendiente de revisión</b> del administrador. No es un pago.</div></div>' +
     (fija ? '<div class="bar"><div class="card" style="padding:12px 18px;display:flex;gap:28px;align-items:center;flex-wrap:wrap"><div><div class="tiny muted">FECHA</div><b id="qFtxt" style="font-size:20px">' + diaNombre(st.f) + ' ' + dmy(st.f) + '</b></div><div><div class="tiny muted">TURNO</div><b id="qTtxt" style="font-size:20px">' + esc((TURNOS.find(function (t) { return t[0] === st.turno; }) || [0, ''])[1]) + '</b></div><div class="tiny muted" style="max-width:300px">Se ajustan solos con la hora: Mañana 6:30 a 14:30 · Tarde 14:30 a 22:30 · Noche 22:30 a 6:30 (va con la fecha del día que empieza a las 00:00).</div></div>'
       : '<div class="bar"><div class="f"><label>Fecha</label><input type="date" id="qF" value="' + st.f + '" max="' + maxF + '"></div><div class="f"><label>Turno</label>' + sT.html + '</div>') +
     '<div class="f"><label>Papel</label><select id="qPapel">' + opts([['80', '80 mm'], ['58', '58 mm']], papel()) + '</select></div></div>' +
@@ -1572,6 +1599,8 @@ function pPaquete() {
   window.__relojPaq = setInterval(function () { // con la página abierta, cambia sola de turno y de día
     if (ACT !== 'paquete' || !document.querySelector('#qTot')) { clearInterval(window.__relojPaq); return; }
     var n = turnoYFecha();
+    if ($('#qAviso')) $('#qAviso').innerHTML = avisoPaq(st, fija);
+    if (fija && st.items.length && st.turnoIni && n.turno !== st.turnoIni && !st.avisado) { st.avisado = true; toast('Cambió el turno y quedó un paquete sin confirmar. Revisalo.', 'err'); }
     if (fija && (n.f !== st.f || n.turno !== st.turno)) { st.f = n.f; st.turno = n.turno; if ($('#qFtxt')) $('#qFtxt').textContent = diaNombre(st.f) + ' ' + dmy(st.f); if ($('#qTtxt')) $('#qTtxt').textContent = (TURNOS.find(function (t) { return t[0] === st.turno; }) || [0, ''])[1]; }
   }, 20000);
   $$('[data-go]').forEach(function (b) { b.onclick = function () { ir(b.dataset.go); }; });
@@ -1595,7 +1624,7 @@ function pPaquete() {
   var filas = $$('tr[data-q]');
   filas.forEach(function (tr, i) {
     var it = st.items.find(function (x) { return x.p === tr.dataset.q; }), inp = $('[data-v]', tr);
-    inp.oninput = function () { it.v = inp.value; st.idEnvio = null; totalizar(); };
+    inp.oninput = function () { it.v = inp.value; st.idEnvio = null; totalizar(); guardarBorrador(st); };
     inp.onblur = function () { var v = parseAR(inp.value); if (v !== null && !isNaN(v)) { inp.value = miles(v); it.v = inp.value; } };
     inp.onfocus = function () { inp.select(); };
     inp.onkeydown = function (ev) { if (ev.key === 'Enter') { ev.preventDefault(); var sig = filas[i + 1]; if (sig) $('[data-v]', sig).focus(); else $('#qQ').focus(); } };
@@ -1616,7 +1645,7 @@ function pPaquete() {
       st.idEnvio = st.idEnvio || uid('Q');
       registrarPaquete({ id: st.idEnvio, f: st.f, turno: st.turno, items: items }).then(function (q) {
         imprimirTicket(ticketPaquete(q));
-        st.items = []; st.fAuto = true; st.tAuto = true; st.idEnvio = null;
+        st.items = []; st.fAuto = true; st.tAuto = true; st.idEnvio = null; st.desde = null; st.turnoIni = null; st.recuperado = false; guardarBorrador(st);
         festejar('Paquete N° ' + nroPaq(q.n));
         setTimeout(refrescar, 700);
       }, function (e) { toast(e.message, 'err'); $('#qOk').disabled = false; });
@@ -1835,7 +1864,7 @@ function ventanaSobres(items, info) {
   var html = '<p class="small muted" style="margin-top:0">Poné <b>cuántos billetes de cada uno</b> tenés (tu arqueo). Se arma cada sobre exacto con los billetes <b>más grandes</b> y repartidos parejo, así los sobres no quedan abultados; el cambio chico <b>queda en la caja</b>.</p>' +
     '<div class="sobres-in" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:8px 10px">' + BILLETES.map(function (b) { return '<div class="f" style="min-width:0"><label>$' + miles(b * 100) + '</label><input data-bil="' + b + '" inputmode="numeric" placeholder="0" value="' + (st[b] ? st[b] : '') + '" style="text-align:right;font-weight:700;width:100%;min-width:0;box-sizing:border-box"></div>'; }).join('') + '</div>' +
     '<div class="kv" id="sbK" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin:14px 0"></div><div id="sbR"></div>';
-  modal('💵 Armar sobres' + (info && info.n ? ' · Entrega ' + info.n : ''), html, [{ t: 'Cerrar' }, { t: '🖨️ Imprimir hoja de armado', c: 'pri', fn: function () { if (!res || res.error) throw new Error(res && res.error || 'Cargá los billetes que tenés.'); imprimirSobres(items, res, info); return false; } }], 'lg');
+  modal('💵 Armar sobres' + (info && info.n ? ' · Entrega ' + info.n : ''), html, [{ t: 'Cerrar' }, { t: '🖨️ Imprimir hoja de armado', c: 'pri', fn: function () { if (!res || res.error) throw new Error(res && res.error || 'Cargá los billetes que tenés.'); imprimirSobres(items, res, info); if (info && info.id) marcarCierre(info.id, 'sobres'); return false; } }], 'lg');
   var ovs = document.querySelectorAll('.ov'), ov = ovs[ovs.length - 1];
   function calc() {
     var stock = {}; $$('[data-bil]', ov).forEach(function (i) { var n = Math.max(0, Math.floor(Number(String(i.value).replace(/\D/g, '')) || 0)); stock[i.dataset.bil] = n; });
@@ -1998,9 +2027,166 @@ function pEntregar() {
       var en = registrarEntrega({ f: f.f, s: f.s, d: f.d, h: f.h, monto: f.monto, redondeo: f.red, items: items, aut: aut.ok, motivo: aut.mot, nota: f.nota });
       f.items = null; f.extra = []; f.nota = ''; f.modo = 'pend';
       festejar('Entrega ' + en.n + ' registrada');
-      setTimeout(function () { refrescar(); verReporte(reporteEntrega(en)); }, 900);
+      setTimeout(function () { if (f.desdeCierre) { f.desdeCierre = false; ir('cierre'); } else refrescar(); verReporte(reporteEntrega(en)); }, 900);
     } }], 'lg');
   };
+}
+
+/* ===================================================================== PLAYA: PROPINAS DE CADA UNO y RECIBÍ MI SOBRE
+ * Lo ve todo el personal (sin contraseña aparte). Los pagos los publica el administrador al guardar. */
+function pagosVisibles() {
+  if (esPlaya()) return (PL && PL.pagos) || [];
+  return D.entregas.filter(function (e) { return !e.anulada; }).slice(-8).map(function (e) { return { id: e.id, n: e.n, f: e.f, d: e.d || '', h: e.h || '', cr: e.cr, total: e.total, items: e.items }; });
+}
+function empleadosVisibles() { return esPlaya() ? ((PL && PL.empleados) || []).slice().sort(porNombre) : empleadosDe(SEC); }
+function recibiMap() { return enNube() ? RECIBI : (D.recibi || {}); }
+function recibio(en, p) { return recibiMap()[en + '|' + p] || ''; }
+function desdeUltimoPago() { var u = pagosVisibles().slice(-1)[0], h = hoy(), d = u ? addD(u.h || u.f, 1) : iniMes(h); return { d: d, h: h, u: u, vacio: d > h }; }
+function pCadaUno() {
+  cab('👥 Propinas de cada uno', 'Lo que lleva cada uno desde el último pago', esPlaya() ? botonesPlaya() : '');
+  var P = desdeUltimoPago(), C = saldoCaja(), saldo = Math.max(0, C.saldo || 0), pagos = pagosVisibles().slice().reverse();
+  var filas = empleadosVisibles().map(function (m) { return { m: m, dias: P.vacio ? 0 : diasTrabajados(m, P.d, P.h) }; }), tD = filas.reduce(function (a, r) { return a + r.dias; }, 0);
+  filas.forEach(function (r) { r.est = tD ? Math.floor(saldo * r.dias / tD / 100000) * 100000 : 0; });
+  var h = tabsPlaya('cadauno') + '<div class="kv" style="grid-template-columns:repeat(auto-fit,minmax(190px,1fr));margin-bottom:16px"><div><span>💰 Saldo en caja para repartir</span><b style="font-size:24px">' + (C.saldo == null ? '—' : $m(C.saldo)) + '</b></div>' +
+    '<div><span>🗓️ Días que se cuentan</span><b style="font-size:16px">' + (P.vacio ? 'Recién se pagó' : 'Del ' + dm(P.d) + ' a hoy (' + diasPeriodo(P.d, P.h) + ' días)') + '</b></div>' +
+    '<div><span>💵 Último pago</span><b style="font-size:16px">' + (P.u ? esc(P.u.n) + ' · ' + dmy(P.u.f) : 'Todavía no hubo') + '</b></div></div>' +
+    '<div class="card"><div class="bd p0 tw"><table class="t"><thead><tr><th>Empleado</th><th class="num">Días desde el último pago</th><th class="num">Si se repartiera hoy (aprox.)</th><th>Últimos cobros</th></tr></thead><tbody class="stagger">' +
+    (filas.length ? filas.map(function (r) {
+      var cob = pagos.map(function (pg) { var it = pg.items.find(function (i) { return i.p === r.m.id; }); return it && it.c > 0 ? { pg: pg, c: it.c } : null; }).filter(Boolean).slice(0, 3);
+      return '<tr><td><b>' + esc(r.m.nombre) + '</b>' + (r.m.alta && r.m.alta > P.d && !P.vacio ? '<div class="tiny muted">Ingresó el ' + dm(r.m.alta) + '</div>' : '') + '</td><td class="num">' + r.dias + '</td><td class="num b">' + (r.est ? $m(r.est) : '—') + '</td>' +
+        '<td class="small">' + (cob.length ? cob.map(function (z) { var ok = recibio(z.pg.id, r.m.id); return '<span style="white-space:nowrap;margin-right:10px">' + dm(z.pg.f) + ' <b>' + $m(z.c) + '</b> ' + (ok ? '<span title="Recibido ' + esc(ok) + '" style="color:var(--ok)">✓</span>' : '<span title="Falta firmar" style="color:#b45309">✍️</span>') + '</span>'; }).join('') : '<span class="muted">Sin cobros todavía</span>') + '</td></tr>';
+    }).join('') : '<tr><td colspan="4"><div class="empty"><div class="ic">👥</div><b>Todavía no hay empleados publicados</b></div></td></tr>') +
+    '</tbody></table></div></div><div class="small muted mt">“Si se repartiera hoy” es una <b>estimación</b>: la caja se reparte según los días de cada uno. El importe final lo define el administrador al pagar (cambia con los paquetes nuevos, las correcciones y el redondeo a billetes). ✓ = firmó que recibió · ✍️ = falta firmar.</div>';
+  $('#view').innerHTML = h; engancharTabsPlaya();
+}
+function pRecibi() {
+  cab('✍️ Recibí mi sobre', 'Cada uno confirma con su firma cuando recibe su sobre', esPlaya() ? botonesPlaya() : '');
+  var pagos = pagosVisibles().slice().reverse(), r = F.rc = F.rc || {}, sel = pagos.find(function (x) { return x.id === r.en; }) || pagos[0];
+  var h = tabsPlaya('recibi');
+  if (!sel) { $('#view').innerHTML = h + '<div class="empty"><div class="ic">💵</div><b>Todavía no hay pagos</b>Cuando el administrador reparta, acá aparece cada sobre para firmar.</div>'; engancharTabsPlaya(); return; }
+  var its = sel.items.filter(function (i) { return i.c > 0; }).map(function (i) { return { p: i.p, c: i.c, dias: i.dias, nombre: nombreDe(i.p) }; }).sort(function (a, b) { return a.nombre.localeCompare(b.nombre, 'es'); });
+  var ok = its.filter(function (i) { return recibio(sel.id, i.p); }).length;
+  h += '<div class="bar"><div class="f"><label>Pago</label><div class="chips">' + pagos.slice(0, 4).map(function (pg) { var n = pg.items.filter(function (i) { return i.c > 0; }), k = n.filter(function (i) { return recibio(pg.id, i.p); }).length; return '<button class="chip' + (pg.id === sel.id ? ' on' : '') + '" data-rcen="' + esc(pg.id) + '">' + esc(pg.n) + ' · ' + dm(pg.f) + ' <span class="tiny">(' + k + '/' + n.length + ')</span></button>'; }).join('') + '</div></div></div>' +
+    '<div class="banner ' + (ok === its.length ? 'ok' : 'info') + '">' + (ok === its.length ? '✅ <div>Todos firmaron que recibieron su sobre.</div>' : '✍️ <div><b>' + ok + ' de ' + its.length + '</b> ya firmaron. Buscá tu nombre, tocá <b>Firmar</b> y firmá con el dedo o el mouse cuando tengas el sobre en la mano.</div>') + '</div>' +
+    '<div class="card"><div class="bd p0 tw"><table class="t"><thead><tr><th>Empleado</th><th class="num">Importe</th><th>Estado</th><th></th></tr></thead><tbody class="stagger">' +
+    its.map(function (i) { var ts = recibio(sel.id, i.p); return '<tr><td><b>' + esc(i.nombre) + '</b>' + (i.dias ? '<div class="tiny muted">' + i.dias + ' días</div>' : '') + '</td><td class="num b">' + $m(i.c) + '</td><td>' + (ts ? '<span class="pill ok">✓ Recibido ' + dmy(ts).slice(0, 5) + ' ' + String(ts).slice(11, 16) + '</span>' : '<span class="pill warn">Falta firmar</span>') + '</td>' +
+      '<td style="text-align:right">' + (ts ? '' : '<button class="btn pri" data-firmar="' + esc(i.p) + '">✍️ Firmar</button>') + '</td></tr>'; }).join('') + '</tbody></table></div></div>';
+  $('#view').innerHTML = h; engancharTabsPlaya();
+  $$('[data-rcen]').forEach(function (b) { b.onclick = function () { r.en = b.dataset.rcen; refrescar(); }; });
+  $$('[data-firmar]').forEach(function (b) { b.onclick = function () { firmarRecibo(sel, its.find(function (i) { return i.p === b.dataset.firmar; })); }; });
+}
+function firmarRecibo(pg, it) {
+  var trazos = 0;
+  modal('✍️ Recibí mi sobre', '<div style="font-size:18px;line-height:1.5">Yo, <b>' + esc(it.nombre) + '</b>, recibí <b>' + $m(it.c) + '</b> de propinas.<div class="small muted">Pago ' + esc(pg.n) + ' del ' + dmy(pg.f) + '</div></div>' +
+    '<div class="small muted" style="margin-top:12px">Firmá acá con el dedo o con el mouse:</div><canvas id="frC" width="600" height="220" style="width:100%;height:200px;border:2px dashed var(--line);border-radius:12px;background:#fff;touch-action:none;display:block;margin-top:6px;cursor:crosshair"></canvas>' +
+    '<div style="text-align:right;margin-top:6px"><button class="btn sm ghost" type="button" id="frB">Borrar firma</button></div>',
+    [{ t: 'Cancelar' }, { t: '✅ Confirmar que recibí', c: 'pri', fn: function (ov, btn) {
+      if (trazos < 1) throw new Error('Falta la firma.');
+      var cv = $('#frC', ov), data = cv.toDataURL('image/png'); if (data.length > 110000) data = cv.toDataURL('image/jpeg', 0.6);
+      btn.disabled = true;
+      guardarRecibo(pg.id, it.p, data).then(function () { festejar(it.nombre.split(' ')[0] + ': recibido ✓'); refrescar(); }, function (e) { toast(e.message, 'err'); });
+    } }], 'lg');
+  var ovs = document.querySelectorAll('.ov'), ov = ovs[ovs.length - 1], cv = $('#frC', ov), cx = cv.getContext('2d'), dib = false;
+  function limpiar() { cx.fillStyle = '#fff'; cx.fillRect(0, 0, cv.width, cv.height); cx.strokeStyle = '#ddd'; cx.beginPath(); cx.moveTo(30, cv.height - 40); cx.lineTo(cv.width - 30, cv.height - 40); cx.stroke(); cx.strokeStyle = '#111'; cx.lineWidth = 2.6; cx.lineCap = 'round'; cx.lineJoin = 'round'; trazos = 0; }
+  function pos(ev) { var r = cv.getBoundingClientRect(); return [(ev.clientX - r.left) * cv.width / r.width, (ev.clientY - r.top) * cv.height / r.height]; }
+  cv.addEventListener('pointerdown', function (ev) { ev.preventDefault(); dib = true; try { cv.setPointerCapture(ev.pointerId); } catch (e) { /* nada */ } var p = pos(ev); cx.beginPath(); cx.moveTo(p[0], p[1]); cx.lineTo(p[0] + 0.1, p[1] + 0.1); cx.stroke(); trazos++; });
+  cv.addEventListener('pointermove', function (ev) { if (!dib) return; ev.preventDefault(); var p = pos(ev); cx.lineTo(p[0], p[1]); cx.stroke(); });
+  ['pointerup', 'pointercancel', 'pointerleave'].forEach(function (t) { cv.addEventListener(t, function () { dib = false; }); });
+  $('#frB', ov).onclick = limpiar; limpiar();
+}
+function guardarRecibo(enId, p, firma) {
+  var k = enId + '|' + p;
+  if (enNube()) return api('POST', 'op=recibi', { en: enId, p: p, firma: firma }).then(function (j) { if (j._st !== 200) throw new Error(j.error || 'No se pudo guardar (error ' + j._st + ').'); RECIBI[k] = j.ts; return j.ts; }).catch(function (e) { throw errorRed(e); });
+  D.recibi = D.recibi || {}; D.firmas = D.firmas || {};
+  if (!D.recibi[k]) { D.recibi[k] = ahora(); D.firmas[k] = firma; bitacora('RECIBIÓ', emp(p).nombre + ' firmó que recibió su sobre (' + k.split('|')[0] + ')'); guardar(); }
+  return Promise.resolve(D.recibi[k]);
+}
+function traerFirmas(enId) {
+  if (enNube() && !esPlaya()) return api('GET', 'op=firmas&en=' + encodeURIComponent(enId)).then(function (j) { return j._st === 200 ? j.firmas || {} : {}; }, function () { return {}; });
+  var o = {}; Object.keys(D.firmas || {}).forEach(function (k) { var x = k.split('|'); if (x[0] === enId) o[x[1]] = D.firmas[k]; }); return Promise.resolve(o);
+}
+function ventanaFirmas(en) {
+  var its = en.items.filter(function (i) { return i.c > 0; }).slice().sort(function (a, b) { return emp(a.p).nombre.localeCompare(emp(b.p).nombre, 'es'); });
+  var ok = its.filter(function (i) { return recibio(en.id, i.p); }).length;
+  modal('✍️ Firmas de recibido · ' + en.n, '<div class="small" style="margin-bottom:10px"><b>' + ok + ' de ' + its.length + '</b> firmaron. Firman en la PC de playa › <b>Recibí mi sobre</b>.</div><table class="t"><thead><tr><th>Empleado</th><th class="num">Importe</th><th>Recibió</th><th>Firma</th></tr></thead><tbody>' +
+    its.map(function (i) { var ts = recibio(en.id, i.p); return '<tr><td>' + esc(emp(i.p).nombre) + '</td><td class="num b">' + $m(i.c) + '</td><td class="small">' + (ts ? '✓ ' + dmy(ts) + ' ' + String(ts).slice(11, 16) : '<span style="color:#b45309">Falta</span>') + '</td><td data-fimg="' + esc(i.p) + '" style="height:44px">' + (ts ? '<span class="tiny muted">cargando…</span>' : '') + '</td></tr>'; }).join('') + '</tbody></table>', [{ t: 'Cerrar' }], 'lg');
+  traerFirmas(en.id).then(function (fs) { Object.keys(fs).forEach(function (p) { var c = document.querySelector('[data-fimg="' + p + '"]'); if (c) c.innerHTML = '<img src="' + fs[p] + '" alt="firma" style="height:42px;max-width:180px;background:#fff;border:1px solid var(--line2);border-radius:6px">'; }); $$('[data-fimg]').forEach(function (c) { if (/cargando/.test(c.textContent)) c.innerHTML = ''; }); });
+}
+
+/* ===================================================================== CIERRE SEMANAL GUIADO (administrador) */
+var KCI = 'propinasBeraza.cierre';
+function marcasCierre(id) { try { return (JSON.parse(localStorage.getItem(KCI) || '{}'))[id] || {}; } catch (e) { return {}; } }
+function marcarCierre(id, paso, v) { try { var o = JSON.parse(localStorage.getItem(KCI) || '{}'); o[id] = o[id] || {}; o[id][paso] = v === undefined ? true : v; localStorage.setItem(KCI, JSON.stringify(o)); } catch (e) { /* sin almacenamiento */ } }
+function respaldoAlDia() { return CARP.estado === 'conectada' || (D.meta.backup && D.meta.backup >= addD(hoy(), -7)); }
+function pCierre() {
+  cab('🗓️ Cierre semanal', 'Los pasos de cada pago, en orden. Se van marcando solos.');
+  var en = D.entregas.filter(function (e) { return !e.anulada && (e.f === hoy() || String(e.cr).slice(0, 10) === hoy()); }).slice(-1)[0];
+  var pend = paqPendientes(), arq = (D.arqueos || []).filter(function (a) { return a.f === hoy(); }).slice(-1)[0], mk = en ? marcasCierre(en.id) : {};
+  var its = en ? en.items.filter(function (i) { return i.c > 0; }) : [], rec = en ? its.filter(function (i) { return recibio(en.id, i.p); }).length : 0;
+  var pasos = [
+    { k: 'rev', t: 'Revisar los paquetes', ok: !pend.length, d: pend.length ? pend.length + ' paquete' + (pend.length === 1 ? '' : 's') + ' sin revisar (' + $m(pend.reduce(function (a, q) { return a + totalEfectivo(q); }, 0)) + ')' : 'Todos los paquetes están revisados', b: pend.length ? '<button class="btn sm pri" data-ci="aprobar">✅ Aprobar los ' + pend.length + '</button><button class="btn sm" data-ci="ver">Revisar uno por uno</button>' : '' },
+    { k: 'arq', t: 'Arqueo de caja', ok: !!arq, d: arq ? 'Hecho hoy a las ' + String(arq.ts).slice(11, 16) + (arq.c ? ' · ajuste ' + (arq.c > 0 ? '+' : '') + $m(arq.c) : ' · sin diferencias') : 'Contá la plata. Según el sistema hay ' + $m(cajaDe(SEC)) + '.', b: '<button class="btn sm' + (arq ? '' : ' pri') + '" data-ci="arqueo">⚖️ ' + (arq ? 'Otro arqueo' : 'Hacer arqueo') + '</button>' },
+    { k: 'pago', t: 'Repartir', ok: !!en, d: en ? 'Pago ' + esc(en.n) + ' · ' + its.length + ' empleados · ' + $m(en.total) + (en.sobrante ? ' · quedan ' + $m(en.sobrante) + ' en caja' : '') : 'Desde el último pago hasta hoy, según los días de cada uno.', b: en ? '<button class="btn sm" data-ci="reporte">Ver el pago</button>' : '<button class="btn sm pri" data-ci="pagar">💵 Ir a repartir</button>' },
+    { k: 'sobres', t: 'Armar los sobres', dep: 1, ok: !!mk.sobres, d: 'Cargás los billetes que tenés y te dice qué va en cada sobre.', b: '<button class="btn sm pri" data-ci="sobres">💵 Armar sobres</button>' },
+    { k: 'comp', t: 'Imprimir comprobante y talones', dep: 1, ok: !!mk.comp, d: 'Hoja A4 para firmar y talones para abrochar a cada sobre.', b: '<button class="btn sm pri" data-ci="comp">🧾 Imprimir</button>' },
+    { k: 'firmas', t: 'Que cada uno firme que recibió', dep: 1, ok: !!en && rec === its.length, d: en ? rec + ' de ' + its.length + ' firmaron (en la PC de playa › Recibí mi sobre)' : '', b: '<button class="btn sm" data-ci="firmas">✍️ Ver firmas</button>' },
+    { k: 'wsp', t: 'Mandar el reporte por WhatsApp', dep: 1, ok: !!mk.wsp, d: 'Copia el reporte del pago para pegarlo en el grupo.', b: '<button class="btn sm wa" data-ci="wsp">📋 Copiar reporte</button><button class="btn sm" data-ci="abrirwa">Abrir WhatsApp</button>' },
+    { k: 'resp', t: 'Respaldo', ok: respaldoAlDia(), d: CARP.estado === 'conectada' ? 'Se guarda solo en tu carpeta (' + esc(CARP.h.name) + ')' : D.meta.backup ? 'Última copia descargada: ' + dmy(D.meta.backup) : 'Todavía no descargaste ninguna copia', b: '<button class="btn sm" data-ci="resp">💾 Descargar copia</button>' }
+  ];
+  var hechos = pasos.filter(function (x) { return x.ok; }).length;
+  var h = '<div class="card" style="margin-bottom:16px"><div class="bd"><div style="display:flex;justify-content:space-between;align-items:center"><b>' + hechos + ' de ' + pasos.length + ' pasos listos</b><span class="small muted">' + diaNombre(hoy()) + ' ' + dmy(hoy()) + '</span></div><div class="barra PLAYA"><i style="width:' + Math.round(hechos / pasos.length * 100) + '%"></i></div></div></div>' +
+    pasos.map(function (x, i) {
+      var bloq = x.dep && !en;
+      return '<div class="card" style="margin-bottom:10px;' + (bloq ? 'opacity:.5;' : '') + (x.ok ? 'border-color:#bbf7d0' : '') + '"><div class="bd" style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">' +
+        '<div style="width:34px;height:34px;border-radius:50%;display:grid;place-items:center;font-weight:800;flex:none;' + (x.ok ? 'background:var(--ok);color:#fff' : 'background:var(--line2)') + '">' + (x.ok ? '✓' : i + 1) + '</div>' +
+        '<div style="flex:1;min-width:220px"><b>' + x.t + '</b><div class="small muted">' + (bloq ? 'Primero hacé el paso 3 (repartir).' : x.d) + '</div></div>' +
+        '<div style="display:flex;gap:6px;flex-wrap:wrap">' + (bloq ? '' : x.b + (x.dep && x.k !== 'firmas' ? '<button class="btn sm ghost" data-cimk="' + x.k + '">' + (x.ok ? 'Desmarcar' : 'Marcar hecho') + '</button>' : '')) + '</div></div></div>';
+    }).join('');
+  $('#view').innerHTML = h;
+  var A = {
+    aprobar: function () { aprobarPaquetes(pend); }, ver: function () { F.pqs = Object.assign(F.pqs || {}, { tab: 'lista', pend: true }); ir('paquetes'); }, arqueo: arqueo,
+    pagar: function () { F.ent = Object.assign(F.ent || {}, { pq: 'ultimo', desdeCierre: true, modo: 'pend' }); ir('entregar'); },
+    reporte: function () { verReporte(reporteEntrega(en)); },
+    sobres: function () { ventanaSobres(en.items, { n: en.n, f: en.f, id: en.id }); },
+    comp: function () { comprobanteEntrega(en); marcarCierre(en.id, 'comp'); setTimeout(refrescar, 400); },
+    firmas: function () { ventanaFirmas(en); },
+    wsp: function (b) { copiar(reporteEntrega(en).texto, b); marcarCierre(en.id, 'wsp'); setTimeout(refrescar, 1700); },
+    abrirwa: function () { abrirWhatsApp(reporteEntrega(en).texto); marcarCierre(en.id, 'wsp'); setTimeout(refrescar, 600); },
+    resp: function () { exportarJSON(); setTimeout(refrescar, 400); }
+  };
+  $$('[data-ci]').forEach(function (b) { b.onclick = function () { A[b.dataset.ci](b); }; });
+  $$('[data-cimk]').forEach(function (b) { b.onclick = function () { var k = b.dataset.cimk; marcarCierre(en.id, k, !mk[k]); refrescar(); }; });
+}
+
+/* ===================================================================== ANÁLISIS POR TURNO (administrador) */
+var FIN_T = { N: 390, M: 870, T: 1350 };
+function pTurnos() {
+  var f = F.tu = F.tu || { sem: 4 };
+  cab('📊 Análisis por turno', 'Cuánto trae cada turno: sirve para ver turnos raros o paquetes que faltan');
+  var r = relojAR(), hasta = r.f, desde = addD(hasta, -7 * f.sem + 1), por = {};
+  var primero = paqList().reduce(function (a, q) { return estadoPaq(q) !== 'anul' && (!a || q.f < a) ? q.f : a; }, ''); if (primero && primero > desde) desde = primero; // no marca días de antes de empezar a usar los paquetes
+  paqList().forEach(function (q) { if (estadoPaq(q) === 'anul' || q.f < desde || q.f > hasta) return; var o = por[q.f] = por[q.f] || {}; o[q.turno] = (o[q.turno] || 0) + totalEfectivo(q); o['n' + q.turno] = (o['n' + q.turno] || 0) + 1; });
+  var dias = []; for (var x = hasta; x >= desde; x = addD(x, -1)) dias.push(x);
+  var hecho = function (d, t) { return d < r.f || (d === r.f && r.min >= FIN_T[t]); };
+  var est = {}; ORDEN_T.forEach(function (t) { var v = []; dias.forEach(function (d) { if (hecho(d, t) && por[d] && por[d][t]) v.push(por[d][t]); }); v.sort(function (a, b) { return a - b; }); est[t] = { n: v.length, prom: v.length ? Math.round(v.reduce(function (a, b) { return a + b; }, 0) / v.length) : 0, med: v.length ? v[Math.floor(v.length / 2)] : 0, sin: 0, bajo: 0 }; });
+  var raros = [];
+  dias.forEach(function (d) { ORDEN_T.forEach(function (t) { if (!hecho(d, t)) return; var v = (por[d] || {})[t] || 0; if (!v) { est[t].sin++; raros.push({ d: d, t: t, v: 0, tipo: 'sin' }); } else if (est[t].med && v < est[t].med * 0.5) { est[t].bajo++; raros.push({ d: d, t: t, v: v, tipo: 'bajo' }); } }); });
+  var dsem = {}; dias.forEach(function (d) { var w = (dI(d).getDay() + 6) % 7; ORDEN_T.forEach(function (t) { if (!hecho(d, t)) return; var k = w + t, o = dsem[k] = dsem[k] || { s: 0, n: 0 }; o.s += (por[d] || {})[t] || 0; o.n++; }); });
+  function celda(d, t) {
+    if (!hecho(d, t)) return '<td class="num muted small">' + (d === r.f || (d > r.f) ? 'en curso' : '—') + '</td>';
+    var v = (por[d] || {})[t] || 0, n = (por[d] || {})['n' + t] || 0, bg = !v ? '#fee2e2' : est[t].med && v < est[t].med * 0.5 ? '#ffedd5' : '';
+    return '<td class="num" style="' + (bg ? 'background:' + bg : '') + '">' + (v ? '<b>' + $m(v) + '</b>' + (n > 1 ? '<div class="tiny muted">' + n + ' paquetes</div>' : '') : '<span style="color:var(--err);font-weight:700">sin paquete</span>') + '</td>';
+  }
+  var h = '<div class="bar"><div class="f"><label>Período</label><div class="chips">' + [[2, 'Últimas 2 semanas'], [4, 'Últimas 4 semanas'], [8, 'Últimas 8 semanas']].map(function (q) { return '<button class="chip' + (f.sem === q[0] ? ' on' : '') + '" data-tus="' + q[0] + '">' + q[1] + '</button>'; }).join('') + '</div></div></div>' +
+    '<div class="grid g3 stagger" style="margin-bottom:16px">' + ORDEN_T.map(function (t) { var e = est[t]; return '<div class="card"><div class="bd"><div class="small muted">' + ICO_T[t] + ' Turno ' + turnoNom(t) + '</div><div style="font-size:24px;font-weight:800;margin:4px 0">' + $m(e.prom) + '</div><div class="tiny muted">promedio por turno · mediana ' + $m(e.med) + '</div><div class="small" style="margin-top:8px">' + (e.sin ? '<span class="pill err">' + e.sin + ' sin paquete</span> ' : '') + (e.bajo ? '<span class="pill warn">' + e.bajo + ' muy bajos</span>' : '') + (!e.sin && !e.bajo ? '<span class="pill ok">Sin cosas raras</span>' : '') + '</div></div></div>'; }).join('') + '</div>';
+  h += '<div class="grid g21 stagger"><div class="card"><div class="hd"><h3>Día por día</h3><span class="r tiny muted">🟥 sin paquete · 🟧 menos de la mitad de lo normal</span></div><div class="bd p0 tw maxh"><table class="t"><thead><tr><th>Día</th>' + ORDEN_T.map(function (t) { return '<th class="num">' + ICO_T[t] + ' ' + turnoNom(t) + '</th>'; }).join('') + '<th class="num">Total</th></tr></thead><tbody>' +
+    dias.map(function (d) { var tot = ORDEN_T.reduce(function (a, t) { return a + ((por[d] || {})[t] || 0); }, 0); return '<tr><td class="small"><b>' + DIAS[dI(d).getDay()].slice(0, 3) + '</b> ' + dm(d) + '</td>' + ORDEN_T.map(function (t) { return celda(d, t); }).join('') + '<td class="num b">' + $m(tot) + '</td></tr>'; }).join('') + '</tbody></table></div></div>' +
+    '<div><div class="card" style="margin-bottom:16px"><div class="hd"><h3>Para revisar</h3></div><div class="bd">' + (raros.length ? raros.slice(0, 14).map(function (z) { return '<div class="small" style="padding:5px 0;border-bottom:1px solid var(--line2)">' + (z.tipo === 'sin' ? '🟥' : '🟧') + ' <b>' + DIAS[dI(z.d).getDay()].slice(0, 3) + ' ' + dm(z.d) + ' · ' + turnoNom(z.t) + '</b>: ' + (z.tipo === 'sin' ? 'no se armó paquete' : $m(z.v) + ' (lo normal es ' + $m(est[z.t].med) + ')') + '</div>'; }).join('') + (raros.length > 14 ? '<div class="tiny muted" style="margin-top:6px">y ' + (raros.length - 14) + ' más en la tabla</div>' : '') : '<div class="small muted">No hay turnos raros en el período. 👌</div>') + '</div></div>' +
+    '<div class="card"><div class="hd"><h3>Promedio por día de la semana</h3></div><div class="bd p0"><table class="t"><thead><tr><th></th>' + ORDEN_T.map(function (t) { return '<th class="num">' + ICO_T[t] + '</th>'; }).join('') + '</tr></thead><tbody>' +
+    [0, 1, 2, 3, 4, 5, 6].map(function (w) { return '<tr><td class="small">' + ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'][w] + '</td>' + ORDEN_T.map(function (t) { var o = dsem[w + t]; return '<td class="num small">' + (o && o.n ? $m(Math.round(o.s / o.n / 10000) * 10000) : '—') + '</td>'; }).join('') + '</tr>'; }).join('') + '</tbody></table></div></div></div></div>' +
+    '<div class="small muted mt">“Lo normal” es la mediana de ese turno en el período. Un turno sin paquete puede ser un día sin propinas o un paquete que no se armó: conviene preguntar al encargado.</div>';
+  $('#view').innerHTML = h;
+  $$('[data-tus]').forEach(function (b) { b.onclick = function () { f.sem = Number(b.dataset.tus); refrescar(); }; });
 }
 
 /* ===================================================================== REGALOS DE CUMPLEAÑOS
@@ -2221,12 +2407,34 @@ function editarSaldoInicial(s) {
     } }]);
 }
 function fichaEmpleado(k) {
-  var p = k.split('|'), m = emp(p[0]), s = p[1], e = calc().P[k] || { propinas: 0, cobrado: 0, cargas: [], cobros: [] };
-  var html = '<div class="kv"><div><span>Ingreso</span><b style="font-size:15px">' + (m.alta ? dmy(m.alta) : '—') + (m.baja ? ' · egreso ' + dmy(m.baja) : '') + '</b></div><div><span>Propinas a su nombre</span><b>' + $m(e.propinas) + '</b></div><div style="grid-column:1/-1;background:var(--pribg)"><span>Cobró en total</span><b style="font-size:24px;color:var(--pri)">' + $m(e.cobrado) + '</b></div></div>' +
-    '<h4 style="margin:20px 0 6px">Entregas que cobró</h4>' + (e.cobros.length ? '<table class="t"><tbody>' + e.cobros.slice().reverse().map(function (z) { return '<tr><td>' + dmy(z.en.f) + ' <span class="tiny muted">' + esc(z.en.n) + (z.en.d || z.en.h ? ' · ' + esc(textoPeriodo(z.en.d, z.en.h)) : '') + '</span>' + (z.en.anulada ? ' <span class="pill err">Anulada</span>' : '') + (z.it.manual ? ' <span class="pill warn">a mano</span>' : '') + '</td><td class="num tiny muted">' + (z.it.dias ? z.it.dias + ' días' : '') + '</td><td class="num b">' + $m(z.it.c) + '</td></tr>'; }).join('') + '</tbody></table>' : '<div class="small muted">Todavía no cobró propinas.</div>') +
-    '<h4 style="margin:20px 0 6px">Propinas cargadas a su nombre</h4>' + (e.cargas.length ? '<table class="t"><tbody>' + e.cargas.slice().reverse().map(function (c) { return '<tr><td>' + dmy(c.f) + ' <span class="tiny muted">' + diaNombre(c.f) + '</span>' + (c.h.length ? ' <span class="pill warn" title="' + esc(c.h.map(function (z) { return dmy(z[0]) + ': ' + (z[1] == null ? '—' : $m(z[1])) + ' → ' + (z[2] == null ? 'quitada' : $m(z[2])); }).join('\n')) + '">modificada</span>' : '') + '</td><td class="num b">' + $m(c.c) + '</td></tr>'; }).join('') + '</tbody></table>' : '<div class="small muted">Sin propinas cargadas.</div>');
-  var d = drawer(persona(m, 'Playa' + (m.legajo ? ' · Legajo ' + esc(m.legajo) : '')), html, '<button class="btn" id="drEd">Editar empleado</button>');
+  var p = k.split('|'), m = emp(p[0]), e = calc().P[k] || { propinas: 0, cobrado: 0, cargas: [], cobros: [] };
+  var regs = (D.regalos || []).filter(function (r) { return r.p === m.id; }).slice().reverse(), tReg = regs.filter(function (r) { return !r.anulado; }).reduce(function (a, r) { return a + r.c; }, 0);
+  // por mes: los últimos 6
+  var meses = []; for (var i = 0; i < 6; i++) { var dm0 = dI(iniMes(hoy())); dm0.setMonth(dm0.getMonth() - i); var d0 = isoLocal(dm0), h0 = finMes(d0) > hoy() ? hoy() : finMes(d0); meses.push({ d: d0, h: h0 }); }
+  if (m.alta) meses = meses.filter(function (x, i) { return i === 0 || x.h >= m.alta; }); // no muestra meses de antes de que entrara
+  meses.forEach(function (x) { x.dias = diasTrabajados(m, x.d, x.h); x.prop = e.cargas.reduce(function (a, c) { return a + (enRango(c.f, x.d, x.h) ? c.c : 0); }, 0); x.cob = e.cobros.reduce(function (a, z) { return a + (!z.en.anulada && enRango(z.en.f, x.d, x.h) ? z.it.c : 0); }, 0); });
+  // correcciones que lo afectaron
+  var corr = [];
+  paqList().forEach(function (q) { q.obs.forEach(function (o) {
+    (o.cambios || (o.p ? [{ p: o.p, antes: o.antes, c: o.c }] : [])).forEach(function (x) { if (x.p === m.id) corr.push({ ts: o.ts, que: 'Paquete N° ' + nroPaq(q.n) + ' (' + dm(q.f) + ')', antes: x.antes || 0, c: x.c, mot: o.texto, quien: o.quien }); });
+    if (o.accion === 'anular' && q.items.some(function (it) { return it.p === m.id; })) corr.push({ ts: o.ts, que: 'Paquete N° ' + nroPaq(q.n) + ' anulado', antes: (q.items.find(function (it) { return it.p === m.id; }) || {}).c || 0, c: 0, mot: o.texto, quien: o.quien });
+  }); });
+  (D.eventos || []).filter(function (ev) { return ev.t === 'corr' && (ev.p === m.id || ev.pAntes === m.id); }).forEach(function (ev) { corr.push({ ts: ev.ts, que: 'Propina del ' + dm(ev.f), antes: ev.antes, c: ev.c, mot: ev.motivo, quien: ev.quien }); });
+  corr.sort(function (a, b) { return a.ts < b.ts ? 1 : -1; });
+  var html = '<div class="kv" style="grid-template-columns:repeat(2,1fr)"><div><span>Ingreso</span><b style="font-size:15px">' + (m.alta ? dmy(m.alta) : '—') + (m.baja ? ' · egreso ' + dmy(m.baja) : '') + '</b></div><div><span>🎂 Cumpleaños</span><b style="font-size:15px">' + (m.nac ? dm(m.nac) : '—') + '</b></div>' +
+    '<div><span>Propinas a su nombre</span><b>' + $m(e.propinas) + '</b></div><div><span>Regalos de cumpleaños</span><b>' + $m(tReg) + '</b></div><div style="grid-column:1/-1;background:var(--pribg)"><span>Cobró en total</span><b style="font-size:24px;color:var(--pri)">' + $m(e.cobrado) + '</b></div></div>' +
+    '<h4 style="margin:20px 0 6px">Mes por mes</h4><table class="t"><thead><tr><th>Mes</th><th class="num">Días</th><th class="num">Propinas a su nombre</th><th class="num">Cobró</th></tr></thead><tbody>' + meses.map(function (x) { return '<tr><td>' + mesNombre(x.d) + (x.h === hoy() ? ' <span class="tiny muted">(hasta hoy)</span>' : '') + '</td><td class="num">' + x.dias + '</td><td class="num">' + $m(x.prop) + '</td><td class="num b">' + $m(x.cob) + '</td></tr>'; }).join('') + '</tbody></table>' +
+    '<h4 style="margin:20px 0 6px">Pagos que cobró</h4>' + (e.cobros.length ? '<table class="t"><tbody>' + e.cobros.slice().reverse().map(function (z) { var ts = recibio(z.en.id, m.id); return '<tr><td>' + dmy(z.en.f) + ' <span class="tiny muted">' + esc(z.en.n) + (z.en.d || z.en.h ? ' · ' + esc(textoPeriodo(z.en.d, z.en.h)) : '') + '</span>' + (z.en.anulada ? ' <span class="pill err">Anulada</span>' : '') + (z.it.manual ? ' <span class="pill warn">a mano</span>' : '') + '</td><td class="tiny" style="color:' + (ts ? 'var(--ok)' : '#b45309') + '">' + (z.en.anulada ? '' : ts ? '✓ firmó ' + dm(String(ts).slice(0, 10)) : '✍️ sin firmar') + '</td><td class="num tiny muted">' + (z.it.dias ? z.it.dias + ' días' : '') + '</td><td class="num b">' + $m(z.it.c) + '</td></tr>'; }).join('') + '</tbody></table>' : '<div class="small muted">Todavía no cobró propinas.</div>') +
+    '<h4 style="margin:20px 0 6px">🎂 Regalos de cumpleaños</h4>' + (regs.length ? '<table class="t"><tbody>' + regs.map(function (r) { return '<tr' + (r.anulado ? ' style="opacity:.55"' : '') + '><td>' + dmy(r.f) + ' <span class="tiny muted">' + esc(r.n) + (r.origen === 'aparte' ? ' · aparte' : '') + '</span>' + (r.anulado ? ' <span class="pill">Anulado</span>' : '') + '</td><td class="num b">' + $m(r.c) + '</td></tr>'; }).join('') + '</tbody></table>' : '<div class="small muted">Sin regalos registrados.</div>') +
+    '<h4 style="margin:20px 0 6px">Correcciones que lo afectaron</h4>' + (corr.length ? '<table class="t"><tbody>' + corr.slice(0, 30).map(function (x) { var d = x.c - x.antes; return '<tr><td class="small">' + dmy(x.ts) + '<div class="tiny muted">' + esc(x.que) + '</div></td><td class="small">' + $m(x.antes) + ' → <b>' + $m(x.c) + '</b> <span style="color:' + (d < 0 ? 'var(--err)' : 'var(--ok)') + '">(' + (d > 0 ? '+' : '') + $m(d) + ')</span><div class="tiny muted">' + esc(x.mot || '') + (x.quien ? ' · ' + esc(x.quien) : '') + '</div></td></tr>'; }).join('') + '</tbody></table>' : '<div class="small muted">Ninguna.</div>') +
+    '<h4 style="margin:20px 0 6px">Propinas a su nombre (últimas 40)</h4>' + (e.cargas.length ? '<table class="t"><tbody>' + e.cargas.slice().reverse().slice(0, 40).map(function (c) { return '<tr><td>' + dmy(c.f) + ' <span class="tiny muted">' + diaNombre(c.f) + (c.paqN ? ' · paquete N° ' + nroPaq(c.paqN) : '') + '</span>' + (c.h.length ? ' <span class="pill warn">corregida</span>' : '') + '</td><td class="num b">' + $m(c.c) + '</td></tr>'; }).join('') + '</tbody></table>' : '<div class="small muted">Sin propinas cargadas.</div>');
+  var d = drawer(persona(m, 'Playa' + (m.legajo ? ' · Legajo ' + esc(m.legajo) : '')), html, '<button class="btn" id="drCsv">Excel</button><button class="btn" id="drEd">Editar empleado</button>');
   $('#drEd', d.el).onclick = function () { d.cerrar(); setTimeout(function () { formEmpleado(D.empleados.find(function (x) { return x.id === m.id; })); }, 200); };
+  $('#drCsv', d.el).onclick = function () {
+    csv('ficha_' + m.nombre.replace(/\W+/g, '_').toLowerCase() + '_' + hoy() + '.csv', [['Ficha de ' + m.nombre], ['Ingreso', dmy(m.alta), 'Cumpleaños', m.nac ? dm(m.nac) : ''], [], ['Mes', 'Días', 'Propinas a su nombre', 'Cobró']].concat(meses.map(function (x) { return [mesNombre(x.d), x.dias, csvNum(x.prop), csvNum(x.cob)]; }))
+      .concat([[], ['Pago', 'Fecha', 'Días', 'Importe', 'Estado']]).concat(e.cobros.map(function (z) { return [z.en.n, dmy(z.en.f), z.it.dias || '', csvNum(z.it.c), z.en.anulada ? 'Anulado' : recibio(z.en.id, m.id) ? 'Firmó ' + recibio(z.en.id, m.id) : 'Sin firmar']; }))
+      .concat([[], ['Corrección', 'Fecha', 'Antes', 'Después', 'Motivo']]).concat(corr.map(function (x) { return [x.que, dmy(x.ts), csvNum(x.antes), csvNum(x.c), x.mot || '']; })));
+  };
 }
 
 /* ===================================================================== REPORTES */
@@ -2298,7 +2506,7 @@ function reporteEntrega(en) {
   if (en.cajaDespues != null) L.push('📌 QUEDA EN CAJA: ' + $w(en.cajaDespues));
   else if (en.saldoSector != null) L.push('📌 SALDO RESTANTE DEL SECTOR: ' + $w(en.saldoSector));
   if (en.nota) L.push('📝 ' + en.nota);
-  return { titulo: 'Reporte de entrega', compTxt: '🧾 Comprobante y talones', comp: function () { comprobanteEntrega(en); }, sobres: en.anulada ? null : function () { ventanaSobres(en.items, { n: en.n, f: en.f }); }, texto: L.join('\n'), csv: [['N°', 'Fecha', 'Período', 'Empleado', 'Días', 'Entregado', 'Importe a mano']].concat(items.map(function (i) { return [en.n, dmy(en.f), en.d || en.h ? textoPeriodo(en.d, en.h) : '', emp(i.p).nombre, i.dias || '', csvNum(i.c), i.manual ? 'Sí' : '']; })).concat([['', '', '', 'TOTAL', '', csvNum(en.total), '']]).concat(en.sobrante ? [['', '', '', 'Sobrante del redondeo (queda en caja)', '', csvNum(en.sobrante), '']] : []) };
+  return { titulo: 'Reporte de entrega', compTxt: '🧾 Comprobante y talones', comp: function () { comprobanteEntrega(en); }, sobres: en.anulada ? null : function () { ventanaSobres(en.items, { n: en.n, f: en.f, id: en.id }); }, firmas: en.anulada ? null : function () { ventanaFirmas(en); }, texto: L.join('\n'), csv: [['N°', 'Fecha', 'Período', 'Empleado', 'Días', 'Entregado', 'Importe a mano']].concat(items.map(function (i) { return [en.n, dmy(en.f), en.d || en.h ? textoPeriodo(en.d, en.h) : '', emp(i.p).nombre, i.dias || '', csvNum(i.c), i.manual ? 'Sí' : '']; })).concat([['', '', '', 'TOTAL', '', csvNum(en.total), '']]).concat(en.sobrante ? [['', '', '', 'Sobrante del redondeo (queda en caja)', '', csvNum(en.sobrante), '']] : []) };
 }
 /* ---------- reporte de paquetes por turno o por día (PLAYA y administrador) */
 var ORDEN_T = ['N', 'M', 'T'];
@@ -2366,7 +2574,7 @@ function ventanaReportePaq() {
 }
 function burbuja(txt) { var d = new Date(); return '<div class="chat"><div class="burbuja">' + esc(txt) + '<span class="hora">' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ' ✓✓</span></div></div>'; }
 function verReporte(r) {
-  return modal(r.titulo, burbuja(r.texto), [{ t: 'Cerrar' }].concat(r.sobres ? [{ t: '💵 Armar sobres', fn: function () { r.sobres(); return false; } }] : []).concat(r.comp ? [{ t: r.compTxt || '🧾 Comprobante', fn: function () { r.comp(); return false; } }] : []).concat([{ t: 'Excel', fn: function () { csv(r.titulo.replace(/\s+/g, '_').toLowerCase() + '_' + hoy() + '.csv', r.csv); return false; } }, { t: 'Copiar para WhatsApp', c: 'wa', fn: function (ov, btn) { copiar(r.texto, btn); return false; } }]), 'lg');
+  return modal(r.titulo, burbuja(r.texto), [{ t: 'Cerrar' }].concat(r.firmas ? [{ t: '✍️ Firmas', fn: function () { r.firmas(); return false; } }] : []).concat(r.sobres ? [{ t: '💵 Armar sobres', fn: function () { r.sobres(); return false; } }] : []).concat(r.comp ? [{ t: r.compTxt || '🧾 Comprobante', fn: function () { r.comp(); return false; } }] : []).concat([{ t: 'Excel', fn: function () { csv(r.titulo.replace(/\s+/g, '_').toLowerCase() + '_' + hoy() + '.csv', r.csv); return false; } }, { t: 'Copiar para WhatsApp', c: 'wa', fn: function (ov, btn) { copiar(r.texto, btn); return false; } }]), 'lg');
 }
 var TIPOS = [['paq', '📦', 'Paquetes', 'Por turno o día'], ['diario', '📅', 'Diario', 'Propinas del día'], ['semanal', '🗓️', 'Semanal', 'Propinas y caja'], ['mensual', '📆', 'Mensual', 'Totales del mes'], ['anual', '📊', 'Anual', 'Totales del año'], ['entrega', '💵', 'Entrega', 'Quiénes cobraron']];
 function pReportes() {
@@ -2452,7 +2660,7 @@ function pHistorial() {
       box.innerHTML = '<div class="card"><div class="bd p0 tw maxh"><table class="t"><thead><tr><th>N°</th><th>Fecha</th><th>Período</th><th>Empleados</th><th class="num">Total</th><th class="num">Sobrante</th><th>Estado</th><th></th></tr></thead><tbody class="stagger">' +
         (datos.length ? datos.map(function (en) {
           return '<tr><td class="b">' + esc(en.n) + '</td><td>' + dmy(en.f) + '</td><td class="small">' + esc(en.d || en.h ? textoPeriodo(en.d, en.h) : '—') + '</td><td class="small" title="' + esc(en.items.map(function (i) { return emp(i.p).nombre + ': ' + $m(i.c); }).join('\n')) + '">' + en.items.length + ' empleados</td><td class="num b">' + (en.anulada ? '<s class="muted">' + $m(en.total) + '</s>' : $m(en.total)) + '</td><td class="num small muted">' + (en.sobrante ? $m(en.sobrante) : '—') + '</td><td>' + (en.anulada ? '<span class="pill err" title="' + esc(en.anulMotivo) + '">Anulada</span>' : '<span class="pill ok">Vigente</span>') + '</td>' +
-            '<td style="white-space:nowrap"><button class="btn sm" data-rep="' + en.id + '">Reporte</button> <button class="btn sm" data-compe="' + en.id + '">🧾</button>' + (en.anulada ? '' : ' <button class="btn sm dan" data-anu="' + en.id + '">Anular</button>') + '</td></tr>';
+            '<td style="white-space:nowrap">' + (en.anulada ? '' : (function () { var its = en.items.filter(function (i) { return i.c > 0; }), k = its.filter(function (i) { return recibio(en.id, i.p); }).length; return '<span class="tiny" title="Firmaron que recibieron" style="margin-right:6px;color:' + (k === its.length ? 'var(--ok)' : '#b45309') + '">✍️ ' + k + '/' + its.length + '</span>'; })()) + '<button class="btn sm" data-rep="' + en.id + '">Reporte</button> <button class="btn sm" data-compe="' + en.id + '">🧾</button>' + (en.anulada ? '' : ' <button class="btn sm dan" data-anu="' + en.id + '">Anular</button>') + '</td></tr>';
         }).join('') : '<tr><td colspan="8"><div class="empty"><div class="ic">📭</div><b>Sin entregas en el período</b></div></td></tr>') + '</tbody></table></div></div>';
       $$('[data-rep]').forEach(function (b) { b.onclick = function () { verReporte(reporteEntrega(D.entregas.find(function (x) { return x.id === b.dataset.rep; }))); }; });
       $$('[data-compe]').forEach(function (b) { b.onclick = function () { comprobanteEntrega(D.entregas.find(function (x) { return x.id === b.dataset.compe; })); }; });
@@ -2484,10 +2692,11 @@ function pEmpleados() {
     var q = String(f.q || '').toLowerCase(), P = calc().P;
     var l = D.empleados.filter(function (m) { return (!f.s || m.s === f.s) && (f.est === 'todos' || (f.est === 'activos') === m.activo) && (!q || m.nombre.toLowerCase().indexOf(q) >= 0 || String(m.legajo) === q); }).sort(function (a, b) { return a.s.localeCompare(b.s) || porNombre(a, b); });
     $('#eBody').innerHTML = '<div class="card"><div class="bd p0 tw maxh"><table class="t"><thead><tr><th>Empleado</th><th>Legajo</th><th>Ingreso</th><th>Cumpleaños</th><th>Estado</th><th class="num">Cobró en total</th><th></th></tr></thead><tbody class="stagger">' +
-      (l.length ? l.map(function (m) { var e = P[bucket(m.id, m.s)] || { cobrado: 0 }; return '<tr><td>' + persona(m, '') + '</td><td class="small">' + esc(m.legajo || '—') + '</td><td class="small">' + dmy(m.alta) + '</td><td class="small">' + (m.nac ? '🎂 ' + dm(m.nac) + (diasHastaCumple(m) === 0 ? ' <span class="pill ok">¡hoy!</span>' : '') : '<span class="muted">—</span>') + '</td><td>' + (m.activo ? '<span class="pill ok">Activo</span>' : '<span class="pill">Egreso ' + dmy(m.baja) + '</span>') + '</td><td class="num">' + $m(e.cobrado) + '</td><td style="white-space:nowrap;text-align:right"><button class="btn sm" data-ed="' + m.id + '">Editar</button> <button class="btn sm ' + (m.activo ? 'dan' : '') + '" data-ac="' + m.id + '">' + (m.activo ? 'Dar de baja' : 'Reactivar') + '</button></td></tr>'; }).join('')
+      (l.length ? l.map(function (m) { var e = P[bucket(m.id, m.s)] || { cobrado: 0 }; return '<tr><td>' + persona(m, '') + '</td><td class="small">' + esc(m.legajo || '—') + '</td><td class="small">' + dmy(m.alta) + '</td><td class="small">' + (m.nac ? '🎂 ' + dm(m.nac) + (diasHastaCumple(m) === 0 ? ' <span class="pill ok">¡hoy!</span>' : '') : '<span class="muted">—</span>') + '</td><td>' + (m.activo ? '<span class="pill ok">Activo</span>' : '<span class="pill">Egreso ' + dmy(m.baja) + '</span>') + '</td><td class="num">' + $m(e.cobrado) + '</td><td style="white-space:nowrap;text-align:right"><button class="btn sm" data-ficha="' + esc(bucket(m.id, m.s)) + '">📋 Ficha</button> <button class="btn sm" data-ed="' + m.id + '">Editar</button> <button class="btn sm ' + (m.activo ? 'dan' : '') + '" data-ac="' + m.id + '">' + (m.activo ? 'Dar de baja' : 'Reactivar') + '</button></td></tr>'; }).join('')
         : '<tr><td colspan="7"><div class="empty"><div class="ic">👥</div><b>No hay empleados con estos filtros</b></div></td></tr>') + '</tbody></table></div></div>';
     stagger($('#eBody'));
     $$('[data-ed]').forEach(function (b) { b.onclick = function () { formEmpleado(D.empleados.find(function (m) { return m.id === b.dataset.ed; })); }; });
+    $$('[data-ficha]').forEach(function (b) { b.onclick = function () { fichaEmpleado(b.dataset.ficha); }; });
     $$('[data-ac]').forEach(function (b) {
       b.onclick = function () {
         var m = D.empleados.find(function (x) { return x.id === b.dataset.ac; });
@@ -2587,9 +2796,17 @@ function pAjustes() {
     '<div style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn pri" id="bExp">Exportar copia</button><button class="btn" id="bImp">Restaurar copia</button><button class="btn" id="bCsv">Todas las propinas a Excel</button>' + (enNube() ? '' : '<button class="btn dan" id="bReset">Borrar todo…</button>') + '</div>' +
     '<p class="small muted" style="margin-bottom:0">' + D.empleados.length + ' empleados · ' + Object.keys(D.cargas).length + ' propinas · ' + D.entregas.length + ' entregas · última copia: ' + (D.meta.backup ? dmy(D.meta.backup) + ' ' + D.meta.backup.slice(11, 16) : 'nunca') + '.<br>También podés restaurar una copia del sistema de 4 estaciones: se toman solo los datos de Beraza y Cia.</p></div></div>' +
     '</div>';
+  if (enNube() && !esPlaya()) h += '<div class="card mt" id="aResp"><div class="hd"><h3>☁️ Respaldos en la nube</h3><span class="r"><button class="btn sm pri" id="aRespYa">💾 Descargar copia completa ahora</button></span></div><div class="bd"><p class="small muted" style="margin-top:0">La nube guarda sola una <b>copia completa por semana durante un año</b> y una copia de los datos generales por día durante 30 días. Para restaurar una, descargala y usá <b>Importar copia</b>.</p><div id="aRespL" class="small muted">Cargando…</div></div></div>';
   $('#view').innerHTML = h;
   $('#gEmp').onclick = function () { var n = $('#aN').value.trim(); if (!n) { toast('Ingresá el nombre.', 'err'); return; } C.empresa = { nombre: n, razon: $('#aR').value.trim(), cuit: $('#aC').value.trim() }; C.admin = $('#aA').value.trim() || 'Administrador'; try { localStorage.setItem('propinasBeraza.papel', $('#aPp').value); } catch (e) { /* sin almacenamiento */ } bitacora('AJUSTES', 'Empresa: ' + n + ' · Administrador: ' + C.admin); guardar(); menu(); festejar('Guardado'); };
   engancharCarpeta($('#view')); engancharNube();
+  if ($('#aRespYa')) $('#aRespYa').onclick = exportarJSON;
+  if ($('#aRespL')) api('GET', 'op=respaldos').then(function (j) {
+    var l = (j.respaldos || []), sem = l.filter(function (x) { return x.tipo === 'semanal'; }), dia = l.filter(function (x) { return x.tipo === 'diario'; }).slice(0, 7);
+    if (!$('#aRespL')) return;
+    $('#aRespL').innerHTML = !l.length ? 'Todavía no hay respaldos en la nube: se crean solos la próxima vez que guardes algo.' : '<table class="t"><thead><tr><th>Copia</th><th>Tipo</th><th></th></tr></thead><tbody>' + sem.concat(dia).map(function (x) { return '<tr><td>' + (x.tipo === 'semanal' ? 'Semana del ' + dmy(x.f) : dmy(x.f)) + '</td><td class="small">' + (x.tipo === 'semanal' ? '<span class="pill ok">Completa</span>' : '<span class="pill">Datos generales</span>') + '</td><td style="text-align:right"><button class="btn sm" data-rsp="' + esc(x.k) + '">Descargar</button></td></tr>'; }).join('') + '</tbody></table>';
+    $$('[data-rsp]').forEach(function (b) { b.onclick = function () { b.disabled = true; api('GET', 'op=respaldo&k=' + encodeURIComponent(b.dataset.rsp)).then(function (r) { b.disabled = false; if (r._st !== 200) { toast(r.error || 'No se pudo descargar.', 'err'); return; } descargar('propinas_respaldo_' + b.dataset.rsp.replace(':', '_') + '.json', JSON.stringify(r.datos, null, 1), 'application/json'); toast('Respaldo descargado.', 'ok'); }, function () { b.disabled = false; toast('Sin conexión.', 'err'); }); }; });
+  }, function () { if ($('#aRespL')) $('#aRespL').textContent = 'No se pudo consultar la nube.'; });
   if ($('#cGuardarYa')) $('#cGuardarYa').onclick = function () { escribirCarpeta().then(function (ok) { if (ok) festejar('Guardado en la carpeta'); }); };
   $('#bReg').onclick = function () { csv('Registro_movimientos_' + hoy() + '.csv', filasMovimientos()); };
   $('#bExp').onclick = exportarJSON;
@@ -2619,10 +2836,10 @@ $('#fileRestore').onchange = function () {
 };
 
 /* ---------- arranque */
-var PANT = { playa: pCargar, paquete: pPaquete, paquetes: pPaquetes, inicio: pInicio, cargar: pCargar, entregar: pEntregar, caja: pCaja, reportes: pReportes, historial: pHistorial, empleados: pEmpleados, ajustes: pAjustes };
+var PANT = { cierre: pCierre, turnos: pTurnos, cadauno: pCadaUno, recibi: pRecibi, playa: pCargar, paquete: pPaquete, paquetes: pPaquetes, inicio: pInicio, cargar: pCargar, entregar: pEntregar, caja: pCaja, reportes: pReportes, historial: pHistorial, empleados: pEmpleados, ajustes: pAjustes };
 window.addEventListener('beforeunload', function (ev) { if (tG) guardarAhora(); if (sucio && sucio()) { ev.preventDefault(); ev.returnValue = ''; } });
 try { var bc = new BroadcastChannel('propinasBeraza'); bc.onmessage = function (ev) { if (ev.data === 'hola') bc.postMessage('ya'); else if (ev.data === 'ya') toast('El sistema ya está abierto en otra pestaña. Usá una sola para no pisar datos.', 'err'); }; bc.postMessage('hola'); } catch (e) { /* sin BroadcastChannel */ }
-window.__propinas = { get D() { return D; }, calc: calc, cajaDe: cajaDe, resumenSector: resumenSector, pendienteHasta: pendienteHasta, diasTrabajados: diasTrabajados, repartir: repartir, desglose: desglose, textoBilletes: textoBilletes, registrarEntrega: registrarEntrega, anularEntrega: anularEntrega, guardarEmpleado: guardarEmpleado, reporteDiario: reporteDiario, reportePeriodo: reportePeriodo, reporteEntrega: reporteEntrega, reportePaquetes: reportePaquetes, comprobanteEntrega: comprobanteEntrega, registrarRegalo: registrarRegalo, armarSobres: armarSobres, ventanaSobres: ventanaSobres, leerCumples: leerCumples, emparejarCumples: emparejarCumples, anularRegalo: anularRegalo, cumplesCerca: cumplesCerca, cumplesSemana: cumplesSemana, diasHastaCumple: diasHastaCumple, saldoCaja: saldoCaja, migrar: migrar, guardarAhora: guardarAhora, ir: ir, filasMovimientos: filasMovimientos, carpeta: function () { return CARP; }, escribirCarpeta: escribirCarpeta, nube: function () { return NUBE; }, subirNube: subirNube, registrarCarga: registrarCarga, registrarPaquete: registrarPaquete, arqueo: arqueo, anularPaquetes: anularPaquetes, csvTexto: csvTexto, unirDocs: unirDocs, turnoYFecha: function () { return turnoYFecha(); }, registrarObsPaquete: registrarObsPaquete, estadoPaq: estadoPaq, totalEfectivo: totalEfectivo, ticketPaquete: ticketPaquete, controlDia: controlDia, paqList: paqList, registrarCorreccion: registrarCorreccion, construirCargas: construirCargas, comprobanteEntrega: comprobanteEntrega, comprobanteDia: comprobanteDia, generarReporte: function (r) { return generarReporte(r); }, playa: function () { return PL; } };
+window.__propinas = { get D() { return D; }, calc: calc, cajaDe: cajaDe, resumenSector: resumenSector, pendienteHasta: pendienteHasta, diasTrabajados: diasTrabajados, repartir: repartir, desglose: desglose, textoBilletes: textoBilletes, registrarEntrega: registrarEntrega, anularEntrega: anularEntrega, guardarEmpleado: guardarEmpleado, reporteDiario: reporteDiario, reportePeriodo: reportePeriodo, reporteEntrega: reporteEntrega, reportePaquetes: reportePaquetes, comprobanteEntrega: comprobanteEntrega, guardarRecibo: guardarRecibo, recibio: recibio, fichaEmpleado: fichaEmpleado, pagosVisibles: pagosVisibles, registrarRegalo: registrarRegalo, armarSobres: armarSobres, ventanaSobres: ventanaSobres, leerCumples: leerCumples, emparejarCumples: emparejarCumples, anularRegalo: anularRegalo, cumplesCerca: cumplesCerca, cumplesSemana: cumplesSemana, diasHastaCumple: diasHastaCumple, saldoCaja: saldoCaja, migrar: migrar, guardarAhora: guardarAhora, ir: ir, filasMovimientos: filasMovimientos, carpeta: function () { return CARP; }, escribirCarpeta: escribirCarpeta, nube: function () { return NUBE; }, subirNube: subirNube, registrarCarga: registrarCarga, registrarPaquete: registrarPaquete, arqueo: arqueo, anularPaquetes: anularPaquetes, csvTexto: csvTexto, unirDocs: unirDocs, turnoYFecha: function () { return turnoYFecha(); }, registrarObsPaquete: registrarObsPaquete, estadoPaq: estadoPaq, totalEfectivo: totalEfectivo, ticketPaquete: ticketPaquete, controlDia: controlDia, paqList: paqList, registrarCorreccion: registrarCorreccion, construirCargas: construirCargas, comprobanteEntrega: comprobanteEntrega, comprobanteDia: comprobanteDia, generarReporte: function (r) { return generarReporte(r); }, playa: function () { return PL; } };
 if (/^https?:$/.test(location.protocol)) document.body.classList.add('bloq');
 /* Si algo del arranque se traba o falla, la pantalla nunca queda en blanco: se muestra la app y un aviso con el paso. */
 function destrabar(motivo) {
