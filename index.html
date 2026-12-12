@@ -1771,13 +1771,109 @@ function detallePaquete(id) {
 
 /* ===================================================================== ENTREGAR (reparto proporcional) */
 /* Redondeo de cada parte hacia abajo a un múltiplo fácil de pagar con billetes; lo que sobra queda en la caja. */
+/** Arma los sobres con el efectivo que hay. stock {den: cantidad} en pesos; montos [pesos]. 
+ *  1) Elige para los sobres los billetes más grandes posibles (lo chico queda en caja).
+ *  2) Reparte cada denominación en forma pareja entre los sobres (proporcional a lo que falta).
+ *  3) Completa cada sobre exacto con la menor cantidad de billetes. */
+function armarSobres(montos, stock) {
+  var D = Object.keys(stock).map(Number).filter(function (d) { return d > 0; }).sort(function (a, b) { return b - a; });
+  var total = D.reduce(function (a, d) { return a + d * (stock[d] || 0); }, 0), T = montos.reduce(function (a, m) { return a + m; }, 0);
+  if (T > total) return { error: 'Falta efectivo: los sobres suman ' + T + ' y contaste ' + total + '.' };
+  var queda = {}; D.forEach(function (d) { queda[d] = stock[d] || 0; });
+  var pool = {}, r = T;
+  D.forEach(function (d) { var k = Math.min(queda[d], Math.floor(r / d)); pool[d] = k; r -= k * d; });
+  if (r) { // el goloso no cierra exacto: se arma con programación dinámica sobre todo el efectivo
+    var x = minBilletes(T, queda); if (!x) return { error: 'Con esos billetes no se puede armar exacto ' + T + '.' };
+    pool = x;
+  }
+  var sob = montos.map(function (m) { return { m: m, rem: m, b: {} }; });
+  D.forEach(function (d) {
+    var av = pool[d] || 0; if (!av) return;
+    var cand = sob.filter(function (s) { return s.rem >= d; }), sum = cand.reduce(function (a, s) { return a + s.rem; }, 0);
+    cand.forEach(function (s) { var g = Math.min(Math.floor(s.rem / d), Math.floor(av * s.rem / sum)); s.g = g; });
+    var usado = cand.reduce(function (a, s) { return a + s.g; }, 0), libre = av - usado;
+    while (libre > 0) { var c = cand.filter(function (s) { return (s.rem - s.g * d) >= d; }).sort(function (a, b) { return (b.rem - b.g * d) - (a.rem - a.g * d); })[0]; if (!c) break; c.g++; libre--; }
+    cand.forEach(function (s) { if (s.g) { s.b[d] = (s.b[d] || 0) + s.g; s.rem -= s.g * d; pool[d] -= s.g; queda[d] -= s.g; } s.g = 0; });
+  });
+  // completar exacto lo que falte con lo que quedó del grupo elegido y, si no alcanza, con todo lo que queda
+  var ok = true;
+  sob.slice().sort(function (a, b) { return b.rem - a.rem; }).forEach(function (s) {
+    if (!s.rem) return;
+    var x = minBilletes(s.rem, pool) || minBilletes(s.rem, queda);
+    if (!x) { ok = false; return; }
+    Object.keys(x).forEach(function (d) { if (x[d]) { s.b[d] = (s.b[d] || 0) + x[d]; queda[d] -= x[d]; pool[d] = Math.max(0, (pool[d] || 0) - x[d]); } });
+    s.rem = 0;
+  });
+  if (!ok) return { error: 'No se pudo armar algún sobre exacto con esos billetes.' };
+  return { sobres: sob.map(function (s) { return { m: s.m, b: s.b, n: Object.keys(s.b).reduce(function (a, d) { return a + s.b[d]; }, 0) }; }), queda: queda, total: total, T: T };
+}
+/** Menor cantidad de billetes para "monto" con lo disponible (en múltiplos de $10). Devuelve {den: cant} o null. */
+function minBilletes(monto, disp) {
+  var U = Math.round(monto / 10), INF = 1e9, best = new Array(U + 1).fill(INF), from = new Array(U + 1).fill(null); best[0] = 0;
+  var D = Object.keys(disp).map(Number).filter(function (d) { return disp[d] > 0 && d % 10 === 0; });
+  var lst = [];
+  D.forEach(function (d) { var c = disp[d], k = 1; while (c > 0) { var t = Math.min(k, c); lst.push([d, t]); c -= t; k *= 2; } }); // binario: knapsack acotado
+  lst.forEach(function (it) { var u = it[0] / 10 * it[1]; for (var x = U; x >= u; x--) if (best[x - u] + it[1] < best[x]) { best[x] = best[x - u] + it[1]; from[x] = { it: it, prev: from[x - u], px: x - u }; } });
+  if (best[U] >= INF) return null;
+  // reconstruir: recorrer con una pasada aparte (se guarda el camino en cada estado)
+  var out = {}, x = U, guard = 0;
+  // el "from" guarda referencias a estados anteriores ya resueltos
+  var f = from[U];
+  while (f && guard++ < 10000) { out[f.it[0]] = (out[f.it[0]] || 0) + f.it[1]; f = f.prev; }
+  return out;
+}
+
+/* ---------- armado de sobres con el efectivo contado */
+var KB = 'propinasBeraza.billetes';
+function stockGuardado() { try { return JSON.parse(localStorage.getItem(KB) || '{}'); } catch (e) { return {}; } }
+/** items: [{p, c (centavos)}] · info: {n, f} de la entrega (si ya está registrada). */
+function ventanaSobres(items, info) {
+  items = items.filter(function (i) { return i.c > 0; }).map(function (i) { return { p: i.p, nombre: emp(i.p).nombre, c: i.c }; }).sort(function (a, b) { return a.nombre.localeCompare(b.nombre, 'es'); });
+  if (!items.length) { toast('No hay importes para armar sobres.', 'err'); return; }
+  if (items.some(function (i) { return i.c % 1000; })) { toast('Hay importes con centavos o menores a $10: redondeá el reparto para armar los sobres.', 'err'); return; }
+  var st = stockGuardado(), res = null;
+  var html = '<p class="small muted" style="margin-top:0">Poné <b>cuántos billetes de cada uno</b> tenés (tu arqueo). Se arma cada sobre exacto con los billetes <b>más grandes</b> y repartidos parejo, así los sobres no quedan abultados; el cambio chico <b>queda en la caja</b>.</p>' +
+    '<div class="sobres-in" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:8px 10px">' + BILLETES.map(function (b) { return '<div class="f" style="min-width:0"><label>$' + miles(b * 100) + '</label><input data-bil="' + b + '" inputmode="numeric" placeholder="0" value="' + (st[b] ? st[b] : '') + '" style="text-align:right;font-weight:700;width:100%;min-width:0;box-sizing:border-box"></div>'; }).join('') + '</div>' +
+    '<div class="kv" id="sbK" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin:14px 0"></div><div id="sbR"></div>';
+  modal('💵 Armar sobres' + (info && info.n ? ' · Entrega ' + info.n : ''), html, [{ t: 'Cerrar' }, { t: '🖨️ Imprimir hoja de armado', c: 'pri', fn: function () { if (!res || res.error) throw new Error(res && res.error || 'Cargá los billetes que tenés.'); imprimirSobres(items, res, info); return false; } }], 'lg');
+  var ovs = document.querySelectorAll('.ov'), ov = ovs[ovs.length - 1];
+  function calc() {
+    var stock = {}; $$('[data-bil]', ov).forEach(function (i) { var n = Math.max(0, Math.floor(Number(String(i.value).replace(/\D/g, '')) || 0)); stock[i.dataset.bil] = n; });
+    try { localStorage.setItem(KB, JSON.stringify(stock)); } catch (e) { /* sin almacenamiento */ }
+    var contado = BILLETES.reduce(function (a, b) { return a + b * (stock[b] || 0); }, 0) * 100, T = items.reduce(function (a, i) { return a + i.c; }, 0);
+    var sis = cajaDe(SEC) + (info && info.n ? T : 0);
+    $('#sbK', ov).innerHTML = '<div><span>Contaste</span><b>' + $m(contado) + '</b></div><div><span>Sobres (' + items.length + ')</span><b>' + $m(T) + '</b></div><div><span>Queda en caja</span><b class="' + (contado - T < 0 ? 'neg' : '') + '">' + $m(contado - T) + '</b></div><div><span>En caja según el sistema' + (info && info.n ? ' (antes de este pago)' : '') + '</span><b>' + $m(sis) + '</b>' + (contado ? '<div class="tiny" style="color:' + (contado === sis ? 'var(--ok)' : '#b45309') + '">' + (contado === sis ? '✓ coincide con lo contado' : 'Diferencia ' + (contado - sis > 0 ? '+' : '') + $m(contado - sis)) + '</div>' : '') + '</div>';
+    if (!contado) { res = null; $('#sbR', ov).innerHTML = '<div class="empty" style="padding:18px"><div class="ic">💵</div><b>Cargá los billetes que tenés</b></div>'; return; }
+    res = armarSobres(items.map(function (i) { return i.c / 100; }), stock);
+    if (res.error) { $('#sbR', ov).innerHTML = '<div class="banner err" style="margin:0">' + esc(res.error.replace(/(\d{4,})/g, function (x) { return $m(Number(x) * 100); })) + '</div>'; return; }
+    $('#sbR', ov).innerHTML = tablaSobres(items, res);
+  }
+  $$('[data-bil]', ov).forEach(function (i) { i.oninput = calc; i.onfocus = function () { i.select(); }; });
+  calc();
+}
+function tablaSobres(items, res, imp) {
+  var usados = BILLETES.filter(function (b) { return res.sobres.some(function (s) { return s.b[b]; }); }), qd = BILLETES.filter(function (b) { return res.queda[b]; });
+  var th = imp ? 'th' : 'th class="num"', td = function (x) { return imp ? '<td class="n">' + x + '</td>' : '<td class="num">' + x + '</td>'; };
+  var tot = {}; res.sobres.forEach(function (s) { usados.forEach(function (b) { tot[b] = (tot[b] || 0) + (s.b[b] || 0); }); });
+  return '<div class="tw"><table class="t"><thead><tr><th>Empleado</th><' + th + '>Importe</th>' + usados.map(function (b) { return '<' + th + '>$' + miles(b * 100) + '</th>'; }).join('') + '<' + th + '>Billetes</th>' + (imp ? '<th>✓</th>' : '') + '</tr></thead><tbody>' +
+    res.sobres.map(function (s, i) { return '<tr><td>' + esc(items[i].nombre) + '</td>' + td('<b>' + $m(items[i].c) + '</b>') + usados.map(function (b) { return td(s.b[b] || '<span style="color:#bbb">·</span>'); }).join('') + td(s.n) + (imp ? '<td style="width:30px"></td>' : '') + '</tr>'; }).join('') +
+    '<tr class="tot"><td>Total sobres</td>' + td($m(res.T * 100)) + usados.map(function (b) { return td(tot[b]); }).join('') + td(res.sobres.reduce(function (a, s) { return a + s.n; }, 0)) + (imp ? '<td></td>' : '') + '</tr></tbody></table></div>' +
+    '<div class="small" style="margin-top:10px">🪙 <b>Queda en caja: ' + $m((res.total - res.T) * 100) + '</b>' + (qd.length ? ' · ' + qd.map(function (b) { return res.queda[b] + ' × $' + miles(b * 100); }).join(' · ') : '') + '</div>';
+}
+function imprimirSobres(items, res, info) {
+  var h = cabComprobante('Armado de sobres de propinas', [['Entrega', info && info.n ? info.n : 'Sin registrar todavía'], ['Fecha', dmy(info && info.f || hoy())], ['Total de los sobres', $m(res.T * 100)]]) +
+    '<p class="small" style="margin:10px 0 0">Cada fila es un sobre: poné esa cantidad de billetes de cada valor. Lo que queda en caja es el cambio chico.</p>' + tablaSobres(items, res, true) +
+    '<div class="firmas"><div>Armó</div><div>Controló</div></div>';
+  return imprimir('Armado de sobres', h);
+}
 var REDONDEOS = [[100000, 'A $1.000 (recomendado)'], [200000, 'A $2.000'], [1000000, 'A $10.000'], [50000, 'A $500'], [10000, 'A $100'], [1, 'Exacto, sin redondear']];
 function pEntregar() {
   var f = F.ent = F.ent || {};
   f.s = SEC;
   f.f = f.f || hoy();
   if (f.pq === undefined) f.pq = 'semanaAnt';
-  if (f.pq !== 'custom') { var r = rango(f.pq); f.d = r[0]; f.h = r[1]; }
+  if (f.pq === 'ultimo') { var ue = D.entregas.filter(function (e) { return !e.anulada; }).slice(-1)[0]; f.h = hoy(); f.d = ue ? addD(ue.h || ue.f, 1) : iniMes(hoy()); if (f.d > f.h) f.d = f.h; }
+  else if (f.pq !== 'custom') { var r = rango(f.pq); f.d = r[0]; f.h = r[1]; if (f.h > hoy() && f.d <= hoy()) f.h = hoy(); } // los días se cuentan hasta hoy, no hasta fin de mes o de semana
   if (f.red === undefined || !REDONDEOS.some(function (r) { return r[0] === f.red; })) f.red = 100000;
   f.modo = f.modo || 'pend';
   cab('Pagar propinas', 'Registrar el pago: se reparte la caja de Playa entre los que elijas, según los días que trabajó cada uno');
@@ -1795,7 +1891,7 @@ function pEntregar() {
   var otros = D.empleados.filter(function (m) { return !filas.some(function (x) { return x.id === m.id; }); }).sort(porNombre);
   var h = bannerCumples(true) + (pendP.length ? '<div class="banner warn">⏳ <div><b>Hay ' + pendP.length + ' paquete' + (pendP.length === 1 ? '' : 's') + ' sin revisar (' + $m(pendT) + ')</b> que ya están sumados a la caja. Si después los corregís, la caja puede quedar en negativo. Conviene revisarlos antes de pagar. <button class="btn sm" id="nRevP" style="margin-left:8px">Revisar ahora</button></div></div>' : '') +
     '<div class="bar"><div class="f"><label>Fecha de entrega</label><input type="date" id="nF" value="' + f.f + '"></div>' +
-    '<div class="f"><label>Período que se paga (para contar los días)</label><div class="chips">' + [['semanaAnt', 'Semana anterior'], ['semana', 'Esta semana'], ['mesAnt', 'Mes anterior'], ['mes', 'Este mes'], ['custom', 'Elegir fechas']].map(function (q) { return '<button class="chip ' + (f.pq === q[0] ? 'on' : '') + '" data-pq="' + q[0] + '">' + q[1] + '</button>'; }).join('') + '</div></div>' +
+    '<div class="f"><label>Período que se paga (para contar los días)</label><div class="chips">' + [['ultimo', 'Desde el último pago hasta hoy'], ['semanaAnt', 'Semana anterior'], ['semana', 'Esta semana (hasta hoy)'], ['mesAnt', 'Mes anterior'], ['mes', 'Este mes (hasta hoy)'], ['custom', 'Elegir fechas']].map(function (q) { return '<button class="chip ' + (f.pq === q[0] ? 'on' : '') + '" data-pq="' + q[0] + '">' + q[1] + '</button>'; }).join('') + '</div></div>' +
     (f.pq === 'custom' ? '<div class="f"><label>Desde</label><input type="date" id="nD" value="' + esc(f.d) + '"></div><div class="f"><label>Hasta</label><input type="date" id="nH" value="' + esc(f.h) + '"></div>' : '') + '</div>';
   if (!maxDias) { $('#view').innerHTML = h + '<div class="banner warn">Elegí las fechas del período (desde y hasta) para calcular los días de cada uno.</div>'; enganchar(); engancharRegalos($('#view')); return; }
   h += '<div class="card stagger" style="margin-bottom:18px"><div class="hd"><h3>1 · ¿Cuánto se reparte?</h3><span class="r small muted">' + esc(textoPeriodo(f.d, f.h)) + ' · ' + maxDias + ' días</span></div><div class="bd">' +
@@ -1817,7 +1913,7 @@ function pEntregar() {
         '<td class="num muted" data-pct></td><td class="num"><button class="btn sm ghost hidden" data-reset title="Volver al cálculo automático">↺</button><input class="amt" data-v inputmode="decimal"><span class="bil" data-bil></span></td></tr>';
     }).join('') : '<tr><td colspan="5"><div class="empty"><div class="ic">👥</div><b>No hay empleados en Playa para este período</b></div></td></tr>') +
     '</tbody></table></div><div class="bd hidden" id="nExc"><div class="banner err" style="margin:0;display:block"><b>El total supera lo que hay en caja.</b><div class="exc"><label class="check" style="height:auto"><input type="checkbox" id="nAut"> Autorizo entregar más de lo que hay en caja (adelanto)</label><input type="text" id="nMot" placeholder="Motivo (obligatorio)"></div></div></div>' +
-    '<div class="bd" id="nBilBox" style="border-top:1px solid var(--line2)"><div class="small b" style="margin-bottom:8px">💵 Billetes para armar los sobres</div><div class="billetes" id="nBil"></div></div></div>' +
+    '<div class="bd" id="nBilBox" style="border-top:1px solid var(--line2)"><div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;flex-wrap:wrap"><div class="small b">💵 Billetes para armar los sobres</div><button class="btn sm pri" id="nSobres" style="margin-left:auto">💵 Armar sobres con mi efectivo</button></div><div class="billetes" id="nBil"></div></div></div>' +
     '<div class="totbar"><div><div class="l">Participan</div><div class="v" id="tN">0</div></div><div><div class="l">Días</div><div class="v" id="tD">0</div></div><div><div class="l">Por día</div><div class="v" id="tPD" style="font-size:18px">$ 0</div></div><div><div class="l">Total a entregar</div><div class="v" id="tT">$ 0</div></div><div><div class="l">Sobrante del redondeo</div><div class="v" id="tS" style="font-size:18px">$ 0</div></div><div><div class="l">Queda en caja</div><div class="v" id="tQ" style="font-size:18px">$ 0</div></div>' +
     '<div class="f grow"><input id="nNota" placeholder="Observación (opcional)" value="' + esc(f.nota || '') + '"></div><div class="acts"><button class="btn pri lg" id="nOk" disabled>Confirmar entrega</button></div></div>';
   $('#view').innerHTML = h; enganchar(); engancharRegalos($('#view'));
@@ -1880,6 +1976,7 @@ function pEntregar() {
   $('#nMonto').oninput = function () { var v = parseAR(this.value); f.modo = 'otro'; $$('[data-modo]').forEach(function (b) { b.classList.toggle('on', b.dataset.modo === 'otro'); }); f.monto = v !== null && !isNaN(v) ? v : 0; todo(); };
   $('#nMonto').onblur = function () { this.value = miles(f.monto); };
   $('#nRed').onchange = function () { f.red = Number(this.value); todo(); };
+  $('#nSobres').onclick = function () { ventanaSobres(filas.filter(function (m) { return it[m.id].sel; }).map(function (m) { var v = parseAR(it[m.id].v); return { p: m.id, c: v > 0 ? v : 0 }; }), { f: f.f }); };
   $('#nTodos').onclick = function () { filas.forEach(function (m) { var s = it[m.id]; s.sel = true; if (!s.dias) s.dias = s.auto || maxDias; }); todo(); };
   $('#nNadie').onclick = function () { filas.forEach(function (m) { it[m.id].sel = false; }); todo(); };
   $('#nRec').onclick = function () { filas.forEach(function (m) { var s = it[m.id]; s.manual = false; s.dias = s.auto; s.sel = s.auto > 0; }); todo(); toast('Se recalculó todo según la fecha de ingreso.', 'ok'); };
@@ -2201,7 +2298,7 @@ function reporteEntrega(en) {
   if (en.cajaDespues != null) L.push('📌 QUEDA EN CAJA: ' + $w(en.cajaDespues));
   else if (en.saldoSector != null) L.push('📌 SALDO RESTANTE DEL SECTOR: ' + $w(en.saldoSector));
   if (en.nota) L.push('📝 ' + en.nota);
-  return { titulo: 'Reporte de entrega', compTxt: '🧾 Comprobante y talones', comp: function () { comprobanteEntrega(en); }, texto: L.join('\n'), csv: [['N°', 'Fecha', 'Período', 'Empleado', 'Días', 'Entregado', 'Importe a mano']].concat(items.map(function (i) { return [en.n, dmy(en.f), en.d || en.h ? textoPeriodo(en.d, en.h) : '', emp(i.p).nombre, i.dias || '', csvNum(i.c), i.manual ? 'Sí' : '']; })).concat([['', '', '', 'TOTAL', '', csvNum(en.total), '']]).concat(en.sobrante ? [['', '', '', 'Sobrante del redondeo (queda en caja)', '', csvNum(en.sobrante), '']] : []) };
+  return { titulo: 'Reporte de entrega', compTxt: '🧾 Comprobante y talones', comp: function () { comprobanteEntrega(en); }, sobres: en.anulada ? null : function () { ventanaSobres(en.items, { n: en.n, f: en.f }); }, texto: L.join('\n'), csv: [['N°', 'Fecha', 'Período', 'Empleado', 'Días', 'Entregado', 'Importe a mano']].concat(items.map(function (i) { return [en.n, dmy(en.f), en.d || en.h ? textoPeriodo(en.d, en.h) : '', emp(i.p).nombre, i.dias || '', csvNum(i.c), i.manual ? 'Sí' : '']; })).concat([['', '', '', 'TOTAL', '', csvNum(en.total), '']]).concat(en.sobrante ? [['', '', '', 'Sobrante del redondeo (queda en caja)', '', csvNum(en.sobrante), '']] : []) };
 }
 /* ---------- reporte de paquetes por turno o por día (PLAYA y administrador) */
 var ORDEN_T = ['N', 'M', 'T'];
@@ -2269,7 +2366,7 @@ function ventanaReportePaq() {
 }
 function burbuja(txt) { var d = new Date(); return '<div class="chat"><div class="burbuja">' + esc(txt) + '<span class="hora">' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ' ✓✓</span></div></div>'; }
 function verReporte(r) {
-  return modal(r.titulo, burbuja(r.texto), [{ t: 'Cerrar' }].concat(r.comp ? [{ t: r.compTxt || '🧾 Comprobante', fn: function () { r.comp(); return false; } }] : []).concat([{ t: 'Excel', fn: function () { csv(r.titulo.replace(/\s+/g, '_').toLowerCase() + '_' + hoy() + '.csv', r.csv); return false; } }, { t: 'Copiar para WhatsApp', c: 'wa', fn: function (ov, btn) { copiar(r.texto, btn); return false; } }]), 'lg');
+  return modal(r.titulo, burbuja(r.texto), [{ t: 'Cerrar' }].concat(r.sobres ? [{ t: '💵 Armar sobres', fn: function () { r.sobres(); return false; } }] : []).concat(r.comp ? [{ t: r.compTxt || '🧾 Comprobante', fn: function () { r.comp(); return false; } }] : []).concat([{ t: 'Excel', fn: function () { csv(r.titulo.replace(/\s+/g, '_').toLowerCase() + '_' + hoy() + '.csv', r.csv); return false; } }, { t: 'Copiar para WhatsApp', c: 'wa', fn: function (ov, btn) { copiar(r.texto, btn); return false; } }]), 'lg');
 }
 var TIPOS = [['paq', '📦', 'Paquetes', 'Por turno o día'], ['diario', '📅', 'Diario', 'Propinas del día'], ['semanal', '🗓️', 'Semanal', 'Propinas y caja'], ['mensual', '📆', 'Mensual', 'Totales del mes'], ['anual', '📊', 'Anual', 'Totales del año'], ['entrega', '💵', 'Entrega', 'Quiénes cobraron']];
 function pReportes() {
@@ -2525,7 +2622,7 @@ $('#fileRestore').onchange = function () {
 var PANT = { playa: pCargar, paquete: pPaquete, paquetes: pPaquetes, inicio: pInicio, cargar: pCargar, entregar: pEntregar, caja: pCaja, reportes: pReportes, historial: pHistorial, empleados: pEmpleados, ajustes: pAjustes };
 window.addEventListener('beforeunload', function (ev) { if (tG) guardarAhora(); if (sucio && sucio()) { ev.preventDefault(); ev.returnValue = ''; } });
 try { var bc = new BroadcastChannel('propinasBeraza'); bc.onmessage = function (ev) { if (ev.data === 'hola') bc.postMessage('ya'); else if (ev.data === 'ya') toast('El sistema ya está abierto en otra pestaña. Usá una sola para no pisar datos.', 'err'); }; bc.postMessage('hola'); } catch (e) { /* sin BroadcastChannel */ }
-window.__propinas = { get D() { return D; }, calc: calc, cajaDe: cajaDe, resumenSector: resumenSector, pendienteHasta: pendienteHasta, diasTrabajados: diasTrabajados, repartir: repartir, desglose: desglose, textoBilletes: textoBilletes, registrarEntrega: registrarEntrega, anularEntrega: anularEntrega, guardarEmpleado: guardarEmpleado, reporteDiario: reporteDiario, reportePeriodo: reportePeriodo, reporteEntrega: reporteEntrega, reportePaquetes: reportePaquetes, comprobanteEntrega: comprobanteEntrega, registrarRegalo: registrarRegalo, leerCumples: leerCumples, emparejarCumples: emparejarCumples, anularRegalo: anularRegalo, cumplesCerca: cumplesCerca, cumplesSemana: cumplesSemana, diasHastaCumple: diasHastaCumple, saldoCaja: saldoCaja, migrar: migrar, guardarAhora: guardarAhora, ir: ir, filasMovimientos: filasMovimientos, carpeta: function () { return CARP; }, escribirCarpeta: escribirCarpeta, nube: function () { return NUBE; }, subirNube: subirNube, registrarCarga: registrarCarga, registrarPaquete: registrarPaquete, arqueo: arqueo, anularPaquetes: anularPaquetes, csvTexto: csvTexto, unirDocs: unirDocs, turnoYFecha: function () { return turnoYFecha(); }, registrarObsPaquete: registrarObsPaquete, estadoPaq: estadoPaq, totalEfectivo: totalEfectivo, ticketPaquete: ticketPaquete, controlDia: controlDia, paqList: paqList, registrarCorreccion: registrarCorreccion, construirCargas: construirCargas, comprobanteEntrega: comprobanteEntrega, comprobanteDia: comprobanteDia, generarReporte: function (r) { return generarReporte(r); }, playa: function () { return PL; } };
+window.__propinas = { get D() { return D; }, calc: calc, cajaDe: cajaDe, resumenSector: resumenSector, pendienteHasta: pendienteHasta, diasTrabajados: diasTrabajados, repartir: repartir, desglose: desglose, textoBilletes: textoBilletes, registrarEntrega: registrarEntrega, anularEntrega: anularEntrega, guardarEmpleado: guardarEmpleado, reporteDiario: reporteDiario, reportePeriodo: reportePeriodo, reporteEntrega: reporteEntrega, reportePaquetes: reportePaquetes, comprobanteEntrega: comprobanteEntrega, registrarRegalo: registrarRegalo, armarSobres: armarSobres, ventanaSobres: ventanaSobres, leerCumples: leerCumples, emparejarCumples: emparejarCumples, anularRegalo: anularRegalo, cumplesCerca: cumplesCerca, cumplesSemana: cumplesSemana, diasHastaCumple: diasHastaCumple, saldoCaja: saldoCaja, migrar: migrar, guardarAhora: guardarAhora, ir: ir, filasMovimientos: filasMovimientos, carpeta: function () { return CARP; }, escribirCarpeta: escribirCarpeta, nube: function () { return NUBE; }, subirNube: subirNube, registrarCarga: registrarCarga, registrarPaquete: registrarPaquete, arqueo: arqueo, anularPaquetes: anularPaquetes, csvTexto: csvTexto, unirDocs: unirDocs, turnoYFecha: function () { return turnoYFecha(); }, registrarObsPaquete: registrarObsPaquete, estadoPaq: estadoPaq, totalEfectivo: totalEfectivo, ticketPaquete: ticketPaquete, controlDia: controlDia, paqList: paqList, registrarCorreccion: registrarCorreccion, construirCargas: construirCargas, comprobanteEntrega: comprobanteEntrega, comprobanteDia: comprobanteDia, generarReporte: function (r) { return generarReporte(r); }, playa: function () { return PL; } };
 if (/^https?:$/.test(location.protocol)) document.body.classList.add('bloq');
 /* Si algo del arranque se traba o falla, la pantalla nunca queda en blanco: se muestra la app y un aviso con el paso. */
 function destrabar(motivo) {
