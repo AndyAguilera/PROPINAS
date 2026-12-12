@@ -24,7 +24,9 @@ const TOK_R = process.env[pref + '_REST_API_TOKEN'] || process.env.UPSTASH_REDIS
 const CLAVES = { admin: process.env.CLAVE_ADMIN || '', playa: process.env.CLAVE_PLAYA || '' };
 const K = { datos: 'propinas:datos', rev: 'propinas:rev', cambio: 'propinas:cambio', respHoy: 'propinas:respaldo:ultimo',
   emp: 'propinas:emp', ev: 'propinas:ev', ids: 'propinas:ids', c: 'propinas:c', tot: 'propinas:tot', pq: 'propinas:pq', pqseq: 'propinas:pqseq',
-  pqdia: 'propinas:pqdia', pqdiaOk: 'propinas:pqdia:ok', caja: 'propinas:caja' }; // pqdia: total de paquetes por fecha (con correcciones y anulaciones) para el acumulado de PLAYA
+  pqdia: 'propinas:pqdia', pqdiaOk: 'propinas:pqdia:ok', caja: 'propinas:caja',
+  pub: 'propinas:pub', recibi: 'propinas:recibi', respIdx: 'propinas:respaldos' }; // pub: últimos pagos para PLAYA · recibi: "recibí mi sobre" · respIdx: índice de respaldos
+const firmaK = en => 'propinas:firma:' + en; // pqdia: total de paquetes por fecha (con correcciones y anulaciones) para el acumulado de PLAYA
 const dia = f => 'propinas:dia:' + f, evd = f => 'propinas:evd:' + f;
 /** Parte de la caja que no son propinas (saldo inicial + arqueos − entregas) y el resto que quedó en la última entrega. Lo publica el administrador para PLAYA. */
 function resumenCaja(d) {
@@ -35,6 +37,11 @@ function resumenCaja(d) {
   const regs = ((d && d.regalos) || []).filter(r => !r.anulado && r.origen !== 'aparte');
   const rg = regs.reduce((a, r) => a + (Number(r.c) || 0), 0), reg = regs.filter(r => !u || String(r.cr) >= String(u.cr || '')).reduce((a, r) => a + (Number(r.c) || 0), 0);
   return { base: inicial + aj - ent - rg, inicial, reg, ult: u ? { n: u.n, f: u.f, resto: Number(u.cajaDespues) || 0 } : null };
+}
+/** Lo que PLAYA puede ver de los pagos: los últimos 8 (sin anulados), con importe y días de cada uno. */
+function publicoPagos(d) {
+  const ents = ((d && d.entregas) || []).filter(e => !e.anulada && (!e.s || e.s === 'PLAYA')).slice(-8);
+  return { entregas: ents.map(e => ({ id: e.id, n: e.n, f: e.f, d: e.d || '', h: e.h || '', cr: e.cr || '', total: e.total, items: (e.items || []).map(i => ({ p: i.p, c: i.c, dias: i.dias || 0 })) })) };
 }
 /** Total vigente por fecha de los paquetes: aplica correcciones y anulaciones del administrador. */
 function totalesPorDia(lst) {
@@ -68,6 +75,7 @@ async function leerCuerpo(req) {
   const partes = []; for await (const ch of req) partes.push(ch);
   const t = Buffer.concat(partes).toString('utf8'); return t ? JSON.parse(t) : {};
 }
+function hashObj(h) { const o = {}; for (let i = 0; i < (h || []).length; i += 2) o[h[i]] = h[i + 1]; return o; }
 const ar = () => new Date(Date.now() - 3 * 3600 * 1000).toISOString();
 const hoyAR = () => ar().slice(0, 10);
 const ahoraAR = () => ar().slice(0, 19).replace('T', ' ');
@@ -106,7 +114,7 @@ module.exports = async function handler(req, res) {
       if (rol === 'playa') {
         // PLAYA solo recibe los empleados habilitados y los paquetes del día del turno actual y del anterior (nada de propinas ni acumulados)
         const tf = turnoAR();
-        const r = await redis([['GET', K.emp], ['LRANGE', K.pq, -150, -1], ['GET', K.pqdiaOk], ['HGETALL', K.pqdia], ['GET', K.caja], ['HGETALL', K.tot]]);
+        const r = await redis([['GET', K.emp], ['LRANGE', K.pq, -150, -1], ['GET', K.pqdiaOk], ['HGETALL', K.pqdia], ['GET', K.caja], ['HGETALL', K.tot], ['GET', K.pub], ['HGETALL', K.recibi]]);
         let acum = {};
         if (r[2] === '1') { const h = r[3] || []; for (let i = 0; i < h.length; i += 2) acum[h[i]] = Number(h[i + 1]) || 0; }
         else { // primera vez (o después de importar): se arma el acumulado por fecha con todos los paquetes
@@ -127,17 +135,26 @@ module.exports = async function handler(req, res) {
         const paquetes = lst.filter(x => x.t === 'paq' && (x.f === tf.f || x.f === ayer) && !anul.has(x.id)); // los anulados no se muestran en la playa
         let emp = r[0] ? JSON.parse(r[0]) : null;
         if (!emp) { const [d] = await redis([['GET', K.datos]]); const x = d ? JSON.parse(d) : null; emp = { empresa: (x && x.config && x.config.empresa && x.config.empresa.nombre) || '', empleados: ((x && x.empleados) || []).filter(m => m.activo && m.s === 'PLAYA').map(m => ({ id: m.id, nombre: m.nombre, legajo: m.legajo || '' })) }; }
-        return enviar(res, 200, { rol, hoy: tf.f, turno: tf.turno, empresa: emp.empresa, empleados: emp.empleados, tot: {}, dia: {}, cargas: [], paquetes, acum, caja });
+        let pub = r[6] ? JSON.parse(r[6]) : null;
+        if (!pub) { const [d] = await redis([['GET', K.datos]]); pub = publicoPagos(d ? JSON.parse(d) : null); await redis([['SET', K.pub, JSON.stringify(pub)]]); }
+        return enviar(res, 200, { rol, hoy: tf.f, turno: tf.turno, empresa: emp.empresa, empleados: emp.empleados, tot: {}, dia: {}, cargas: [], paquetes, acum, caja, pagos: pub.entregas, recibi: hashObj(r[7]) });
       }
+      if (op === 'firmas') { const en = String(q.get('en') || ''); if (!esId(en)) return enviar(res, 400, { error: 'Datos inválidos.' }); const [h] = await redis([['HGETALL', firmaK(en)]]); return enviar(res, 200, { firmas: hashObj(h) }); }
+      if (op === 'respaldos') {
+        const [h] = await redis([['HGETALL', K.respIdx]]); const idx = hashObj(h), ks = Object.keys(idx).sort().reverse();
+        const ex = ks.length ? (await redis(ks.map(k => ['EXISTS', 'propinas:respaldo:' + k]))) : [];
+        return enviar(res, 200, { respaldos: ks.map((k, i) => ({ k, tipo: idx[k] === 's' ? 'semanal' : 'diario', f: k.replace('sem:', ''), ok: !!ex[i] })).filter(x => x.ok) });
+      }
+      if (op === 'respaldo') { const k = String(q.get('k') || ''); if (!/^(sem:)?\d{4}-\d{2}-\d{2}$/.test(k)) return enviar(res, 400, { error: 'Datos inválidos.' }); const [t] = await redis([['GET', 'propinas:respaldo:' + k]]); if (!t) return enviar(res, 404, { error: 'Ese respaldo ya no existe.' }); return enviar(res, 200, { datos: JSON.parse(t) }); }
       const desde = Math.max(0, parseInt(q.get('desde') || '0', 10) || 0);
       if (q.has('meta')) { const r = await redis([['MGET', K.rev, K.cambio], ['LLEN', K.ev], ['LLEN', K.pq]]); return enviar(res, 200, { rol, rev: Number(r[0][0] || 0), cambio: r[0][1] || '', n: r[1], npq: r[2] }); }
       const desdePq = Math.max(0, parseInt(q.get('desdePq') || '0', 10) || 0);
       const conDoc = q.get('doc') !== '0';
-      const cmds = [['MGET', K.rev, K.cambio], ['LLEN', K.ev], ['LRANGE', K.ev, desde, -1], ['EXISTS', K.emp], ['LLEN', K.pq], ['LRANGE', K.pq, desdePq, -1]];
+      const cmds = [['MGET', K.rev, K.cambio], ['LLEN', K.ev], ['LRANGE', K.ev, desde, -1], ['EXISTS', K.emp], ['LLEN', K.pq], ['LRANGE', K.pq, desdePq, -1], ['HGETALL', K.recibi]];
       if (conDoc) cmds.push(['GET', K.datos]);
       const r = await redis(cmds);
-      const out = { rol, rev: Number(r[0][0] || 0), cambio: r[0][1] || '', n: r[1], desde, eventos: (r[2] || []).map(x => JSON.parse(x)), emp: !!r[3], npq: r[4], desdePq, paquetes: (r[5] || []).map(x => JSON.parse(x)), hoy: hoyAR() };
-      if (conDoc) out.datos = r[6] ? JSON.parse(r[6]) : null;
+      const out = { rol, rev: Number(r[0][0] || 0), cambio: r[0][1] || '', n: r[1], desde, eventos: (r[2] || []).map(x => JSON.parse(x)), emp: !!r[3], npq: r[4], desdePq, paquetes: (r[5] || []).map(x => JSON.parse(x)), hoy: hoyAR(), recibi: hashObj(r[6]) };
+      if (conDoc) out.datos = r[7] ? JSON.parse(r[7]) : null;
       return enviar(res, 200, out);
     }
 
@@ -195,6 +212,21 @@ module.exports = async function handler(req, res) {
       const paq = { id: b.id, t: 'paq', n, f: b.f, turno: b.turno, ts: ahoraAR(), items: limpios, total: limpios.reduce((a, x) => a + x.c, 0), por: rol === 'playa' ? 'PLAYA' : 'ADMIN', quien: rol === 'playa' ? 'Usuario PLAYA' : String(b.quien || 'Administrador').slice(0, 60) };
       const r = await redis([['RPUSH', K.pq, JSON.stringify(paq)], ['HINCRBY', K.pqdia, paq.f, paq.total]]);
       return enviar(res, 200, { paq, npq: r[0] });
+    }
+
+    /* ---------- "recibí mi sobre": el empleado confirma y firma en la PC (PLAYA o ADMIN). Queda una sola vez por pago. */
+    if (op === 'recibi') {
+      if (!esId(b.en) || !esId(b.p)) return enviar(res, 400, { error: 'Datos inválidos.' });
+      const firma = String(b.firma || '');
+      if (!/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(firma) || firma.length > 120000) return enviar(res, 400, { error: 'Falta la firma.' });
+      const [pb] = await redis([['GET', K.pub]]); const pub = pb ? JSON.parse(pb) : { entregas: [] };
+      const en = pub.entregas.find(e => e.id === b.en), it = en && en.items.find(i => i.p === b.p);
+      if (!it) return enviar(res, 404, { error: 'Ese pago no existe o ya no está publicado.' });
+      const key = b.en + '|' + b.p, ts = ahoraAR();
+      const [nuevo] = await redis([['HSETNX', K.recibi, key, ts]]);
+      if (!nuevo) { const [ya] = await redis([['HGET', K.recibi, key]]); return enviar(res, 200, { ts: ya, dup: true }); }
+      await redis([['HSET', firmaK(b.en), b.p, firma], ['EXPIRE', firmaK(b.en), 34560000]]);
+      return enviar(res, 200, { ts });
     }
 
     if (rol !== 'admin') return enviar(res, 403, { error: 'El usuario PLAYA solo puede cargar propinas nuevas. Para corregir, pedíselo al administrador.' });
@@ -296,10 +328,18 @@ module.exports = async function handler(req, res) {
       if (Number(b.base) !== rev) { const m = await redis([['GET', K.cambio]]); return enviar(res, 409, { error: 'Hay datos más nuevos en la nube.', rev, cambio: m[0] || '' }); }
       const datos = b.datos; delete datos.eventos; delete datos.paquetes; datos.cargas = {};
       const txt = JSON.stringify(datos), nuevo = rev + 1, cambio = String(b.cambio || ''), hoy = hoyAR();
-      const emp = { empresa: (datos.config && datos.config.empresa && datos.config.empresa.nombre) || '', empleados: (datos.empleados || []).filter(m => m.activo && m.s === 'PLAYA').map(m => ({ id: m.id, nombre: m.nombre, legajo: m.legajo || '' })) };
-      const cmds = [['SET', K.datos, txt], ['SET', K.rev, String(nuevo)], ['SET', K.cambio, cambio], ['SET', K.emp, JSON.stringify(emp)], ['SET', K.caja, JSON.stringify(resumenCaja(datos))]];
-      if (r[1] !== hoy) cmds.push(['SET', 'propinas:respaldo:' + hoy, txt, 'EX', 2592000], ['SET', K.respHoy, hoy]);
+      const emp = { empresa: (datos.config && datos.config.empresa && datos.config.empresa.nombre) || '', empleados: (datos.empleados || []).filter(m => m.activo && m.s === 'PLAYA').map(m => ({ id: m.id, nombre: m.nombre, legajo: m.legajo || '', alta: m.alta || '' })) };
+      const cmds = [['SET', K.datos, txt], ['SET', K.rev, String(nuevo)], ['SET', K.cambio, cambio], ['SET', K.emp, JSON.stringify(emp)], ['SET', K.caja, JSON.stringify(resumenCaja(datos))], ['SET', K.pub, JSON.stringify(publicoPagos(datos))]];
+      if (r[1] !== hoy) cmds.push(['SET', 'propinas:respaldo:' + hoy, txt, 'EX', 2592000], ['SET', K.respHoy, hoy], ['HSET', K.respIdx, hoy, 'd']);
       await redis(cmds);
+      // respaldo semanal COMPLETO (datos + propinas + paquetes), se guarda 1 año
+      const lun = new Date(Date.parse(hoy + 'T12:00:00Z') - ((new Date(hoy + 'T12:00:00Z').getUTCDay() + 6) % 7) * 86400000).toISOString().slice(0, 10), ks = 'propinas:respaldo:sem:' + lun;
+      const [ya] = await redis([['EXISTS', ks]]);
+      if (!ya) {
+        const [ev, pq] = await redis([['LRANGE', K.ev, 0, -1], ['LRANGE', K.pq, 0, -1]]);
+        const full = Object.assign({}, datos, { eventos: (ev || []).map(x => JSON.parse(x)), paquetes: (pq || []).map(x => JSON.parse(x)), respaldo: { tipo: 'semanal', fecha: ahoraAR() } });
+        await redis([['SET', ks, JSON.stringify(full), 'EX', 34560000], ['HSET', K.respIdx, 'sem:' + lun, 's']]);
+      }
       return enviar(res, 200, { rol, rev: nuevo, cambio });
     }
     return enviar(res, 400, { error: 'Operación desconocida.' });
