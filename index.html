@@ -2350,15 +2350,8 @@ var VALORES_LOGO = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAiwAAAEGAQAAAA
  * Basado en "Conteo de Billetes": se cargan CANTIDADES de billetes; transferencias y gastos van como importe total.
  * TOTAL GENERAL = TOTAL EFECTIVO + TRANSFERENCIAS + GASTOS. Importes en centavos, como el resto del sistema. */
 var DEN_V = [10, 20, 50, 100, 200, 500, 1000, 2000, 10000, 20000]; // pesos
-var TURNOS_V = { M: ['Mañana', '06 a 14 hs'], T: ['Tarde', '14 a 22 hs'], N: ['Noche', '22 a 06 hs'] }, ORD_TV = { M: 0, T: 1, N: 2 };
-var GRACIA_V = 30, SECT_V = { PLAYA: 'Playa', FULL: 'Full' };
-/** Turno según la hora: el que termina conserva 30 minutos de gracia. La noche, después de las 00, va con la fecha del día en que empezó. */
-function turnoValores(d) {
-  d = d || new Date();
-  var r = d.getHours() * 60 + d.getMinutes(), m = r - GRACIA_V, t, f = new Date(d.getTime());
-  if (m >= 360 && m < 840) t = 'M'; else if (m >= 840 && m < 1320) t = 'T'; else { t = 'N'; if (m < 360) f.setDate(f.getDate() - 1); }
-  return { turno: t, fecha: isoLocal(f), gracia: [360, 840, 1320].some(function (x) { return r >= x && r < x + GRACIA_V; }) };
-}
+var TURNOS_V = { M: ['Mañana', '06:30 a 14:30 hs'], T: ['Tarde', '14:30 a 22:30 hs'], N: ['Noche', '22:30 a 06:30 hs'] }, ORD_TV = { M: 0, T: 1, N: 2 };
+var SECT_V = { PLAYA: 'Playa', FULL: 'Full' };
 function efectivoV(r) { return DEN_V.reduce(function (a, b) { return a + b * 100 * ((r.cant || {})[b] || 0); }, 0); }
 function piezasV(r) { return DEN_V.reduce(function (a, b) { return a + ((r.cant || {})[b] || 0); }, 0); }
 function totalV(r) { return efectivoV(r) + (r.tr || 0) + (r.ga || 0); }
@@ -2368,7 +2361,9 @@ function listaV() { return esValores() ? ((VL && VL.valores) || []) : (D.valores
 function rendicionesV(s, conBorradas) { return listaV().filter(function (r) { return r.sector === s && (conBorradas || !r.borrado); }).sort(ordenV); }
 function estacionV() { return esValores() ? ((VL && VL.estacion) || 'YPF Alberti') : ((D.config && D.config.estacionValores) || 'YPF Alberti'); }
 var KVB = 'propinasBeraza.valores.borrador.', KVP = 'propinasBeraza.valores.papel';
-function vacioV(s) { var t = turnoValores(); return { id: null, sector: s, cant: {}, turno: t.turno, fecha: t.fecha, auto: true, resp: '', tr: 0, ga: 0, det: '', estacion: estacionV(), sucio: false }; }
+/** Fecha y turno automáticos, igual que en Armar entrega de propinas (la noche va con la fecha del día que empieza a las 00). No se pueden cambiar. */
+function turnoAutoV() { var t = turnoYFecha(); return { turno: t.turno, fecha: t.f }; }
+function vacioV(s) { var t = turnoAutoV(); return { id: null, sector: s, cant: {}, turno: t.turno, fecha: t.fecha, auto: true, resp: '', tr: 0, ga: 0, det: '', estacion: estacionV(), sucio: false }; }
 function borradorV(s) { try { var b = JSON.parse(localStorage.getItem(KVB + s) || 'null'); if (b && b.sector === s) return b; } catch (e) { /* nada */ } return vacioV(s); }
 function grabarBorradorV(b) { try { localStorage.setItem(KVB + b.sector, JSON.stringify(b)); } catch (e) { /* sin almacenamiento */ } }
 function papelV() { try { var p = localStorage.getItem(KVP); return p === 't58' || p === 'a4' ? p : 't80'; } catch (e) { return 't80'; } }
@@ -2376,7 +2371,7 @@ function papelV() { try { var p = localStorage.getItem(KVP); return p === 't58' 
 function pValores() {
   var F0 = F.val = F.val || { s: (function () { try { return localStorage.getItem('propinasBeraza.valores.sector') === 'FULL' ? 'FULL' : 'PLAYA'; } catch (e) { return 'PLAYA'; } })(), fF: '', fT: '', fR: '', borr: false }, s = F0.s;
   var act = F0.act && F0.act.sector === s ? F0.act : (F0.act = borradorV(s));
-  if (act.auto && !act.id && !hayV(act)) { var tv = turnoValores(); act.turno = tv.turno; act.fecha = tv.fecha; }
+  if (!act.id) { var tv = turnoAutoV(); act.turno = tv.turno; act.fecha = tv.fecha; act.estacion = estacionV(); }
   var lst = rendicionesV(s), ult = lst.filter(function (r) { return r.id !== act.id; })[0];
   cab('🧮 Valores', 'Conteo de billetes de cada turno · Playa y Full', '<label class="small muted" style="display:flex;align-items:center;gap:6px">Papel <select id="vPap" style="height:36px;border:1.5px solid var(--line);border-radius:9px;padding:0 8px">' + opts([['t80', 'Ticket 80 mm'], ['t58', 'Ticket 58 mm'], ['a4', 'Hoja A4']], papelV()) + '</select></label>' + (esValores() ? '<button class="btn" id="vAct">↻ Actualizar</button><button class="btn" id="vSal">Salir</button>' : ''));
   var h = '<div class="tabs">' + [['PLAYA', '⛽ Valores Playa'], ['FULL', '🏪 Valores Full']].map(function (t) { return '<a data-vs="' + t[0] + '" class="' + (s === t[0] ? 'on' : '') + '">' + t[1] + '</a>'; }).join('') + '</div>';
@@ -2392,14 +2387,11 @@ function pValores() {
     '<tr><td>+ Transferencias</td><td style="text-align:center"><input class="amt" id="vTr" inputmode="decimal" maxlength="16" autocomplete="off" placeholder="0" value="' + (act.tr ? miles(act.tr) : '') + '" style="width:150px;text-align:center;font-weight:700"></td><td class="num b" id="vTrS" style="color:var(--ok)"></td>' + (ult ? '<td class="num tiny muted">' + $m(ult.tr || 0) + '</td>' : '') + '</tr>' +
     '<tr><td>+ Gastos</td><td style="text-align:center"><input class="amt" id="vGa" inputmode="decimal" maxlength="16" autocomplete="off" placeholder="0" value="' + (act.ga ? miles(act.ga) : '') + '" style="width:150px;text-align:center;font-weight:700"></td><td class="num b" id="vGaS" style="color:#b45309"></td>' + (ult ? '<td class="num tiny muted">' + $m(ult.ga || 0) + '</td>' : '') + '</tr></tfoot></table></div></div>';
   var resps = []; rendicionesV(s).forEach(function (r) { if (r.resp && resps.indexOf(r.resp) < 0) resps.push(r.resp); });
-  var ta = turnoValores();
   h += '<div><div class="card hero" style="margin-bottom:14px"><div class="l">TOTAL GENERAL · ' + SECT_V[s].toUpperCase() + '</div><div class="v" id="vTot" style="font-size:40px">$ 0</div><div class="tiny" id="vPz" style="opacity:.9"></div></div>' +
     '<div class="card" style="margin-bottom:14px"><div class="bd"><div class="form">' +
-    '<div class="f full"><label>Estación</label><input id="vEst" maxlength="40" value="' + esc(act.estacion || estacionV()) + '"></div>' +
-    '<div class="f full"><label>Turno</label><div class="chips" id="vTu">' + ['M', 'T', 'N'].map(function (k) { return '<button class="chip' + (act.turno === k ? ' on' : '') + '" data-vt="' + k + '" type="button">' + TURNOS_V[k][0] + ' <span class="tiny" style="opacity:.75;color:inherit">' + TURNOS_V[k][1] + '</span></button>'; }).join('') + '</div>' +
-    '<div class="tiny muted" style="margin-top:6px">' + (act.id ? 'Turno y fecha de la rendición guardada.' : act.auto ? 'Turno automático según la hora' + (ta.gracia && ta.turno === act.turno ? ' (en los 30 minutos de gracia: si ya entraste al turno nuevo, elegilo a mano)' : '') + '.' : 'Turno elegido a mano. <a href="#" id="vAuto">Volver a automático</a>') + '</div></div>' +
-    '<div class="f"><label>Fecha del turno</label><input type="date" id="vFe" value="' + esc(act.fecha) + '"></div>' +
-    '<div class="f"><label>Responsable</label><input id="vRe" maxlength="40" autocomplete="off" list="vReL" value="' + esc(act.resp || '') + '"><datalist id="vReL">' + resps.slice(0, 30).map(function (x) { return '<option value="' + esc(x) + '">'; }).join('') + '</datalist></div>' +
+    '</div><div style="display:grid;grid-template-columns:1.4fr 1fr 1fr;gap:12px;text-align:left;margin-bottom:8px"><div><div class="tiny muted">FECHA DEL TURNO</div><b id="vFtxt" style="font-size:19px">' + diaNombre(act.fecha) + ' ' + dmy(act.fecha) + '</b></div><div><div class="tiny muted">TURNO</div><b id="vTtxt" style="font-size:19px">' + TURNOS_V[act.turno][0] + '</b></div><div><div class="tiny muted">ESTACIÓN</div><b style="font-size:19px">' + esc(act.estacion || estacionV()) + '</b></div></div>' +
+    '<div class="tiny muted" style="margin-bottom:14px">' + (act.id ? 'Fecha y turno de la rendición que estás corrigiendo (no cambian).' : 'Se ponen solos con la hora: Mañana 6:30 a 14:30 · Tarde 14:30 a 22:30 · Noche 22:30 a 6:30 (va con la fecha del día que empieza a las 00).') + '</div><div class="form">' +
+    '<div class="f full"><label>Responsable</label><input id="vRe" maxlength="40" autocomplete="off" list="vReL" value="' + esc(act.resp || '') + '"><datalist id="vReL">' + resps.slice(0, 30).map(function (x) { return '<option value="' + esc(x) + '">'; }).join('') + '</datalist></div>' +
     '<div class="f full"><label>Detalle de los gastos (opcional)</label><input id="vDe" maxlength="120" autocomplete="off" value="' + esc(act.det || '') + '"></div></div></div></div>' +
     '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px"><button class="btn pri lg" id="vImp" style="grid-column:1/-1;height:54px;font-size:18px">🖨️ ' + (act.id ? 'Guardar cambios e imprimir' : 'Guardar e imprimir') + '</button><button class="btn" id="vGua">' + (act.id ? 'Guardar cambios' : 'Guardar') + '</button><button class="btn" id="vNue">Nuevo conteo</button></div>' +
     '<div id="vMsg" class="small" style="min-height:20px;margin-top:8px;font-weight:600"></div></div></div>';
@@ -2434,12 +2426,8 @@ function pValores() {
     x.oninput = function () { var v = parseAR(x.value); var mal = v !== null && (isNaN(v) || v < 0); x.classList.toggle('bad', mal); act[k] = mal || v === null ? 0 : v; act[k + 'Mal'] = mal; tocar(); totales(); };
     x.onblur = function () { if (!act[k + 'Mal']) x.value = act[k] ? miles(act[k]) : ''; };
   });
-  $('#vEst').oninput = function () { act.estacion = this.value; tocar(); };
   $('#vRe').oninput = function () { act.resp = this.value; tocar(); };
   $('#vDe').oninput = function () { act.det = this.value; tocar(); };
-  $('#vFe').onchange = function () { if (!this.value) { this.value = act.fecha; return; } act.fecha = this.value; act.auto = false; tocar(); refrescar(); };
-  $$('[data-vt]').forEach(function (b) { b.onclick = function () { act.turno = b.dataset.vt; act.auto = false; tocar(); refrescar(); }; });
-  if ($('#vAuto')) $('#vAuto').onclick = function (ev) { ev.preventDefault(); var t = turnoValores(); act.auto = true; act.turno = t.turno; act.fecha = t.fecha; tocar(); refrescar(); };
   $('#vPap').onchange = function () { try { localStorage.setItem(KVP, this.value); } catch (e) { /* nada */ } };
   $$('[data-vs]').forEach(function (a) { a.onclick = function () { F0.s = a.dataset.vs; F0.act = null; try { localStorage.setItem('propinasBeraza.valores.sector', F0.s); } catch (e) { /* nada */ } refrescar(); }; });
   function nuevo() { F0.act = vacioV(s); grabarBorradorV(F0.act); refrescar(); setTimeout(function () { var c = $('[data-vc="10"]'); if (c) c.focus(); }, 30); }
@@ -2448,7 +2436,8 @@ function pValores() {
   function guardarV(imprimirDespues) {
     if (act.trMal || act.gaMal) { msg('Hay un importe de transferencias o gastos mal escrito. Ejemplos válidos: 1500, 1.500 o 1.500,50.', true); return; }
     if (!hayV(act)) { msg('Cargá al menos un importe antes de guardar.', true); return; }
-    if (!act.fecha || !TURNOS_V[act.turno]) { msg('Elegí la fecha y el turno.', true); return; }
+    if (!act.id) { var ya = turnoAutoV(); act.fecha = ya.fecha; act.turno = ya.turno; act.estacion = estacionV(); }
+    if (!act.fecha || !TURNOS_V[act.turno]) { msg('Falta la fecha o el turno.', true); return; }
     var dup = listaV().filter(function (r) { return !r.borrado && r.sector === s && r.fecha === act.fecha && r.turno === act.turno && r.id !== act.id; })[0];
     var hacer = function () {
       $('#vGua').disabled = $('#vImp').disabled = true;
@@ -2484,9 +2473,9 @@ function pValores() {
   clearInterval(window.__relojVal);
   window.__relojVal = setInterval(function () { // con la página abierta, el turno automático se mueve solo
     if (ACT !== 'valores' || !$('#vTot')) { clearInterval(window.__relojVal); return; }
-    var a = F.val && F.val.act; if (!a || a.id || !a.auto || hayV(a)) return;
-    var t = turnoValores(); if (t.turno !== a.turno || t.fecha !== a.fecha) { a.turno = t.turno; a.fecha = t.fecha; refrescar(); }
-  }, 30000);
+    var a = F.val && F.val.act; if (!a || a.id) return;
+    var t = turnoAutoV(); if (t.turno !== a.turno || t.fecha !== a.fecha) { a.turno = t.turno; a.fecha = t.fecha; grabarBorradorV(a); if ($('#vFtxt')) $('#vFtxt').textContent = diaNombre(a.fecha) + ' ' + dmy(a.fecha); if ($('#vTtxt')) $('#vTtxt').textContent = TURNOS_V[a.turno][0]; }
+  }, 20000);
   if (!act.sucio && !act.id) setTimeout(function () { var c = $('[data-vc="10"]'); if (c && document.activeElement === document.body) c.focus(); }, 60);
 }
 /** Guarda una rendición nueva o los cambios de una existente (queda registrado qué se modificó). */
@@ -3132,7 +3121,7 @@ $('#fileRestore').onchange = function () {
 var PANT = { valores: pValores, cierre: pCierre, turnos: pTurnos, cadauno: pCadaUno, recibi: pRecibi, playa: pCargar, paquete: pPaquete, paquetes: pPaquetes, inicio: pInicio, cargar: pCargar, entregar: pEntregar, caja: pCaja, reportes: pReportes, historial: pHistorial, empleados: pEmpleados, ajustes: pAjustes };
 window.addEventListener('beforeunload', function (ev) { if (tG) guardarAhora(); if (sucio && sucio()) { ev.preventDefault(); ev.returnValue = ''; } });
 try { var bc = new BroadcastChannel('propinasBeraza'); bc.onmessage = function (ev) { if (ev.data === 'hola') bc.postMessage('ya'); else if (ev.data === 'ya') toast('El sistema ya está abierto en otra pestaña. Usá una sola para no pisar datos.', 'err'); }; bc.postMessage('hola'); } catch (e) { /* sin BroadcastChannel */ }
-window.__propinas = { get D() { return D; }, calc: calc, cajaDe: cajaDe, resumenSector: resumenSector, pendienteHasta: pendienteHasta, diasTrabajados: diasTrabajados, repartir: repartir, desglose: desglose, textoBilletes: textoBilletes, registrarEntrega: registrarEntrega, anularEntrega: anularEntrega, guardarEmpleado: guardarEmpleado, reporteDiario: reporteDiario, reportePeriodo: reportePeriodo, reporteEntrega: reporteEntrega, reportePaquetes: reportePaquetes, comprobanteEntrega: comprobanteEntrega, guardarRecibo: guardarRecibo, recibio: recibio, fichaEmpleado: fichaEmpleado, pagosVisibles: pagosVisibles, registrarRegalo: registrarRegalo, registrarRendicionV: registrarRendicionV, guardarRendicionV: guardarRendicionV, turnoValores: turnoValores, totalV: totalV, efectivoV: efectivoV, imprimirValores: imprimirValores, ticketValores: ticketValores, armarSobres: armarSobres, ventanaSobres: ventanaSobres, leerCumples: leerCumples, emparejarCumples: emparejarCumples, anularRegalo: anularRegalo, cumplesCerca: cumplesCerca, cumplesSemana: cumplesSemana, diasHastaCumple: diasHastaCumple, saldoCaja: saldoCaja, migrar: migrar, guardarAhora: guardarAhora, ir: ir, filasMovimientos: filasMovimientos, carpeta: function () { return CARP; }, escribirCarpeta: escribirCarpeta, nube: function () { return NUBE; }, subirNube: subirNube, registrarCarga: registrarCarga, registrarPaquete: registrarPaquete, arqueo: arqueo, anularPaquetes: anularPaquetes, csvTexto: csvTexto, unirDocs: unirDocs, turnoYFecha: function () { return turnoYFecha(); }, registrarObsPaquete: registrarObsPaquete, estadoPaq: estadoPaq, totalEfectivo: totalEfectivo, ticketPaquete: ticketPaquete, controlDia: controlDia, paqList: paqList, registrarCorreccion: registrarCorreccion, construirCargas: construirCargas, comprobanteEntrega: comprobanteEntrega, comprobanteDia: comprobanteDia, generarReporte: function (r) { return generarReporte(r); }, playa: function () { return PL; } };
+window.__propinas = { get D() { return D; }, calc: calc, cajaDe: cajaDe, resumenSector: resumenSector, pendienteHasta: pendienteHasta, diasTrabajados: diasTrabajados, repartir: repartir, desglose: desglose, textoBilletes: textoBilletes, registrarEntrega: registrarEntrega, anularEntrega: anularEntrega, guardarEmpleado: guardarEmpleado, reporteDiario: reporteDiario, reportePeriodo: reportePeriodo, reporteEntrega: reporteEntrega, reportePaquetes: reportePaquetes, comprobanteEntrega: comprobanteEntrega, guardarRecibo: guardarRecibo, recibio: recibio, fichaEmpleado: fichaEmpleado, pagosVisibles: pagosVisibles, registrarRegalo: registrarRegalo, registrarRendicionV: registrarRendicionV, guardarRendicionV: guardarRendicionV, turnoAutoV: turnoAutoV, totalV: totalV, efectivoV: efectivoV, imprimirValores: imprimirValores, ticketValores: ticketValores, armarSobres: armarSobres, ventanaSobres: ventanaSobres, leerCumples: leerCumples, emparejarCumples: emparejarCumples, anularRegalo: anularRegalo, cumplesCerca: cumplesCerca, cumplesSemana: cumplesSemana, diasHastaCumple: diasHastaCumple, saldoCaja: saldoCaja, migrar: migrar, guardarAhora: guardarAhora, ir: ir, filasMovimientos: filasMovimientos, carpeta: function () { return CARP; }, escribirCarpeta: escribirCarpeta, nube: function () { return NUBE; }, subirNube: subirNube, registrarCarga: registrarCarga, registrarPaquete: registrarPaquete, arqueo: arqueo, anularPaquetes: anularPaquetes, csvTexto: csvTexto, unirDocs: unirDocs, turnoYFecha: function () { return turnoYFecha(); }, registrarObsPaquete: registrarObsPaquete, estadoPaq: estadoPaq, totalEfectivo: totalEfectivo, ticketPaquete: ticketPaquete, controlDia: controlDia, paqList: paqList, registrarCorreccion: registrarCorreccion, construirCargas: construirCargas, comprobanteEntrega: comprobanteEntrega, comprobanteDia: comprobanteDia, generarReporte: function (r) { return generarReporte(r); }, playa: function () { return PL; } };
 if (/^https?:$/.test(location.protocol)) document.body.classList.add('bloq');
 /* Si algo del arranque se traba o falla, la pantalla nunca queda en blanco: se muestra la app y un aviso con el paso. */
 function destrabar(motivo) {
