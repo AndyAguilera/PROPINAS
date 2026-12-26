@@ -346,6 +346,7 @@ function estadoInicial() {
     entregas: [],   // {id,n,f,s,d,h,monto,redondeo,sobrante,items:[{p,dias,c,manual}],total,dias,cajaAntes,cajaDespues,aut,motivo,nota,cr,anulada,anulMotivo,anulFecha}
     arqueos: [],    // ajustes por arqueo del administrador: {id,f,ts,contado,cajaAntes,c (diferencia, puede ser negativa),motivo,quien}
     paquetes: [],   // paquetes de efectivo armados (NO son pagos): {id,t:'paq',n,f,turno,ts,items:[{p,nombre,c}],total,por,quien} y observaciones {id,t:'obs',ref,...}
+    valores: [],    // VALORES (conteo de billetes por turno, PLAYA y FULL; aparte de las propinas): {id,sector,estacion,fecha,turno,resp,cant:{billete:cantidad},tr,ga,det,creado,quien,ed,mod,hist,borrado}
     regalos: [],    // regalos de cumpleaños: {id,n,f,p,c,origen:'caja'|'aparte',nota,cr,quien,seqEnt,anulado,anulMotivo,anulFecha}
     log: [], seq: { ent: 0, paq: 0, reg: 0 }, meta: { creado: ahora(), cambio: '', backup: '' },
   };
@@ -434,6 +435,7 @@ function normalizar(x) {
   if (!Array.isArray(x.paquetes)) x.paquetes = [];
   if (!Array.isArray(x.arqueos)) x.arqueos = [];
   if (!Array.isArray(x.regalos)) x.regalos = [];
+  if (!Array.isArray(x.valores)) x.valores = [];
   x.cargas = construirCargas(x.eventos, x.paquetes);
   x.seq = x.seq || { ent: 0 }; if (!x.seq.reg) x.seq.reg = x.regalos.length; if (!x.seq.paq) x.seq.paq = x.paquetes.reduce(function (a, q) { return Math.max(a, q.n || 0); }, 0);
   var fuera = antes.e - x.empleados.length;
@@ -473,7 +475,7 @@ function idbGet0(k) { return new Promise(function (res) { if (!IDB) return res(n
 function idbPut(k, v) { return new Promise(function (res) { if (!IDB) return res(false); try { var tx = IDB.transaction('estado', 'readwrite'); tx.objectStore('estado').put(v, k); tx.oncomplete = function () { res(true); }; tx.onerror = function () { res(false); }; } catch (e) { res(false); } }); }
 function idbDel(k) { return new Promise(function (res) { if (!IDB) return res(false); try { var tx = IDB.transaction('estado', 'readwrite'); tx.objectStore('estado').delete(k); tx.oncomplete = function () { res(true); }; tx.onerror = function () { res(false); }; } catch (e) { res(false); } }); }
 function csvTexto(filas) { return '\uFEFF' + filas.map(function (r) { return r.map(function (v) { v = v == null ? '' : String(v); if (/^[=+\-@\t\r]/.test(v) && !/^-?\d+(,\d+)?$/.test(v)) v = "'" + v; return /[;"\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }).join(';'); }).join('\r\n'); }
-function tieneDatos(x) { return !!((x.eventos || []).length || (x.regalos || []).length || (x.paquetes || []).length || (x.arqueos || []).length || Object.keys(x.cargas || {}).length || (x.entregas || []).length || Object.keys(x.caja || {}).some(function (k) { return x.caja[k].inicial; })); }
+function tieneDatos(x) { return !!((x.eventos || []).length || (x.regalos || []).length || (x.valores || []).length || (x.paquetes || []).length || (x.arqueos || []).length || Object.keys(x.cargas || {}).length || (x.entregas || []).length || Object.keys(x.caja || {}).some(function (k) { return x.caja[k].inicial; })); }
 
 /** Registro legible de toda la plata: saldos iniciales, propinas (con su estado) y entregas por empleado. */
 function filasMovimientos() {
@@ -727,6 +729,8 @@ function unirDocs(base, otro) {
   base.regalos.sort(function (a, b) { return a.cr < b.cr ? -1 : 1; });
   var vr = {}, mr = 0; base.regalos.forEach(function (r) { mr = Math.max(mr, parseInt(String(r.n).slice(2), 10) || 0); }); base.regalos.forEach(function (r) { if (vr[r.n]) r.n = 'R-' + String(++mr).padStart(4, '0'); vr[r.n] = 1; });
   base.seq.reg = Math.max(base.seq.reg || 0, (otro.seq && otro.seq.reg) || 0, mr);
+  base.valores = base.valores || []; var vl = {}; base.valores.forEach(function (r) { vl[r.id] = r; });
+  (otro.valores || []).forEach(function (r) { var b = vl[r.id]; if (!b) { base.valores.push(r); vl[r.id] = r; } else if (String(r.mod || r.creado) > String(b.mod || b.creado)) Object.keys(r).forEach(function (k) { b[k] = r[k]; }); });
   var l = {}; base.log.forEach(function (x) { l[x.join('|')] = 1; }); otro.log.forEach(function (x) { if (!l[x.join('|')]) base.log.push(x); });
   base.log.sort(function (a, b) { return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0; });
   return base;
@@ -1125,6 +1129,7 @@ function chipsPeriodo(F, alCambiar, conTodo) {
 
 /* ---------- navegación */
 var ICO = {
+  valores: '<rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 9v6M18 9v6"/>',
   cierre: '<path d="M9 11l3 3 8-8"/><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M8 2v4M16 2v4"/>',
   turnos: '<path d="M3 3v18h18"/><rect x="7" y="11" width="3" height="6"/><rect x="12" y="7" width="3" height="10"/><rect x="17" y="13" width="3" height="4"/>',
   inicio: '<path d="M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/>',
@@ -1139,7 +1144,7 @@ var ICO = {
   ajustes: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>',
 };
 function ico(n) { return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + ICO[n] + '</svg>'; }
-var MENU = [['inicio', 'Inicio'], ['cierre', 'Cierre semanal'], ['paquete', 'Armar entrega'], ['paquetes', 'Control de paquetes'], ['turnos', 'Análisis por turno'], ['entregar', 'Pagar propinas'], ['caja', 'Caja'], ['reportes', 'Reportes WhatsApp'], ['historial', 'Historial'], null, ['empleados', 'Empleados'], ['ajustes', 'Ajustes']];
+var MENU = [['inicio', 'Inicio'], ['cierre', 'Cierre semanal'], ['paquete', 'Armar entrega'], ['paquetes', 'Control de paquetes'], ['turnos', 'Análisis por turno'], ['entregar', 'Pagar propinas'], ['caja', 'Caja'], ['reportes', 'Reportes WhatsApp'], ['historial', 'Historial'], null, ['valores', 'Valores'], null, ['empleados', 'Empleados'], ['ajustes', 'Ajustes']];
 var ACT = 'inicio', F = {}, sucio = null;
 function menu() {
   var PERM = ['inicio', 'caja', 'reportes', 'historial', 'ajustes'];
@@ -2320,6 +2325,244 @@ function engancharRegalos(root) {
   $$('#cRegalos [data-go]', root).forEach(function (a) { a.onclick = function (ev) { ev.preventDefault(); ir(a.dataset.go); }; });
 }
 
+var VALORES_LOGO = 'data:image/png;base64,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';
+/* ===================================================================== VALORES (conteo de billetes por turno)
+ * Dos módulos independientes: VALORES PLAYA y VALORES FULL. No tocan nada de las propinas: se guardan aparte en D.valores.
+ * Basado en "Conteo de Billetes": se cargan CANTIDADES de billetes; transferencias y gastos van como importe total.
+ * TOTAL GENERAL = TOTAL EFECTIVO + TRANSFERENCIAS + GASTOS. Importes en centavos, como el resto del sistema. */
+var DEN_V = [10, 20, 50, 100, 200, 500, 1000, 2000, 10000, 20000]; // pesos
+var TURNOS_V = { M: ['Mañana', '06 a 14 hs'], T: ['Tarde', '14 a 22 hs'], N: ['Noche', '22 a 06 hs'] }, ORD_TV = { M: 0, T: 1, N: 2 };
+var GRACIA_V = 30, SECT_V = { PLAYA: 'Playa', FULL: 'Full' };
+/** Turno según la hora: el que termina conserva 30 minutos de gracia. La noche, después de las 00, va con la fecha del día en que empezó. */
+function turnoValores(d) {
+  d = d || new Date();
+  var r = d.getHours() * 60 + d.getMinutes(), m = r - GRACIA_V, t, f = new Date(d.getTime());
+  if (m >= 360 && m < 840) t = 'M'; else if (m >= 840 && m < 1320) t = 'T'; else { t = 'N'; if (m < 360) f.setDate(f.getDate() - 1); }
+  return { turno: t, fecha: isoLocal(f), gracia: [360, 840, 1320].some(function (x) { return r >= x && r < x + GRACIA_V; }) };
+}
+function efectivoV(r) { return DEN_V.reduce(function (a, b) { return a + b * 100 * ((r.cant || {})[b] || 0); }, 0); }
+function piezasV(r) { return DEN_V.reduce(function (a, b) { return a + ((r.cant || {})[b] || 0); }, 0); }
+function totalV(r) { return efectivoV(r) + (r.tr || 0) + (r.ga || 0); }
+function hayV(r) { return piezasV(r) > 0 || (r.tr || 0) > 0 || (r.ga || 0) > 0; }
+function ordenV(a, b) { return a.fecha !== b.fecha ? (a.fecha < b.fecha ? 1 : -1) : ORD_TV[a.turno] !== ORD_TV[b.turno] ? ORD_TV[b.turno] - ORD_TV[a.turno] : (a.creado < b.creado ? 1 : -1); }
+function rendicionesV(s, conBorradas) { return (D.valores || []).filter(function (r) { return r.sector === s && (conBorradas || !r.borrado); }).sort(ordenV); }
+function estacionV() { return (D.config && D.config.estacionValores) || 'YPF Alberti'; }
+var KVB = 'propinasBeraza.valores.borrador.', KVP = 'propinasBeraza.valores.papel';
+function vacioV(s) { var t = turnoValores(); return { id: null, sector: s, cant: {}, turno: t.turno, fecha: t.fecha, auto: true, resp: '', tr: 0, ga: 0, det: '', estacion: estacionV(), sucio: false }; }
+function borradorV(s) { try { var b = JSON.parse(localStorage.getItem(KVB + s) || 'null'); if (b && b.sector === s) return b; } catch (e) { /* nada */ } return vacioV(s); }
+function grabarBorradorV(b) { try { localStorage.setItem(KVB + b.sector, JSON.stringify(b)); } catch (e) { /* sin almacenamiento */ } }
+function papelV() { try { var p = localStorage.getItem(KVP); return p === 't58' || p === 'a4' ? p : 't80'; } catch (e) { return 't80'; } }
+
+function pValores() {
+  var F0 = F.val = F.val || { s: (function () { try { return localStorage.getItem('propinasBeraza.valores.sector') === 'FULL' ? 'FULL' : 'PLAYA'; } catch (e) { return 'PLAYA'; } })(), fF: '', fT: '', fR: '', borr: false }, s = F0.s;
+  var act = F0.act && F0.act.sector === s ? F0.act : (F0.act = borradorV(s));
+  if (act.auto && !act.id && !hayV(act)) { var tv = turnoValores(); act.turno = tv.turno; act.fecha = tv.fecha; }
+  var lst = rendicionesV(s), ult = lst.filter(function (r) { return r.id !== act.id; })[0];
+  cab('💵 Valores', 'Conteo de billetes de cada turno · aparte de las propinas', '<label class="small muted" style="display:flex;align-items:center;gap:6px">Papel <select id="vPap" style="height:36px;border:1.5px solid var(--line);border-radius:9px;padding:0 8px">' + opts([['t80', 'Ticket 80 mm'], ['t58', 'Ticket 58 mm'], ['a4', 'Hoja A4']], papelV()) + '</select></label>');
+  var h = '<div class="tabs">' + [['PLAYA', '⛽ Valores Playa'], ['FULL', '🏪 Valores Full']].map(function (t) { return '<a data-vs="' + t[0] + '" class="' + (s === t[0] ? 'on' : '') + '">' + t[1] + '</a>'; }).join('') + '</div>';
+  // última rendición del sector, como referencia
+  h += '<div class="card" style="margin-bottom:16px"><div class="hd"><h3>Última rendición de ' + SECT_V[s] + '</h3>' + (ult ? '<span class="r"><button class="btn sm" data-vver="' + esc(ult.id) + '">Ver</button><button class="btn sm" data-vimp="' + esc(ult.id) + '">🖨️ Imprimir</button></span>' : '') + '</div><div class="bd">' +
+    (ult ? '<div class="kv" style="grid-template-columns:repeat(auto-fit,minmax(120px,1fr))"><div><span>Fecha</span><b style="font-size:15px">' + dmy(ult.fecha) + '</b></div><div><span>Turno</span><b style="font-size:15px">' + TURNOS_V[ult.turno][0] + '</b></div><div><span>Responsable</span><b style="font-size:15px">' + esc(ult.resp || '—') + '</b></div><div><span>Total efectivo</span><b style="font-size:15px">' + $m(efectivoV(ult)) + '</b></div><div><span>Transferencias</span><b style="font-size:15px">' + $m(ult.tr || 0) + '</b></div><div><span>Gastos</span><b style="font-size:15px">' + $m(ult.ga || 0) + '</b></div><div style="background:var(--pribg)"><span>Total general</span><b style="font-size:17px;color:var(--pri)">' + $m(totalV(ult)) + '</b></div></div>'
+      : '<div class="small muted">Todavía no hay rendiciones de ' + SECT_V[s] + '.</div>') + '</div></div>';
+  if (act.id) h += '<div class="banner warn" id="vEdit">✏️ <div>Estás <b>editando</b> la rendición de ' + SECT_V[s] + ' del ' + dmy(act.fecha) + ', turno ' + TURNOS_V[act.turno][0] + '. Al guardar queda registrada la modificación. <button class="btn sm" id="vCancEd" style="margin-left:8px">Cancelar edición</button></div></div>';
+  // conteo
+  h += '<div class="grid g21" style="align-items:start"><div class="card"><div class="hd"><h3>Billetes de ' + SECT_V[s] + '</h3><span class="r tiny muted">Cargá cantidades, no pesos · Enter pasa al siguiente</span></div><div class="bd p0 tw"><table class="t" id="vTab"><thead><tr><th>Billete</th><th style="text-align:center">Cantidad</th><th class="num">Total</th>' + (ult ? '<th class="num" title="Cantidad en la última rendición">Anterior</th>' : '') + '</tr></thead><tbody>' +
+    DEN_V.map(function (b) { var n = act.cant[b] || 0; return '<tr data-vrow="' + b + '"' + (n ? ' style="background:#f0f7ff"' : '') + '><td style="font-size:18px;font-weight:800">$ ' + miles(b * 100) + '</td><td style="text-align:center"><input class="amt" data-vc="' + b + '" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="0" value="' + (n || '') + '" style="width:110px;text-align:center;font-size:18px;font-weight:700"></td><td class="num b" data-vst="' + b + '">' + $m(b * 100 * n) + '</td>' + (ult ? '<td class="num tiny muted">' + ((ult.cant || {})[b] || '·') + '</td>' : '') + '</tr>'; }).join('') +
+    '</tbody><tfoot><tr style="background:#1e293b;color:#fff"><td colspan="2" style="color:#fff">Total efectivo</td><td class="num" id="vEf" style="color:#fff;font-size:17px"></td>' + (ult ? '<td class="num tiny" style="color:#cbd5e1">' + $m(efectivoV(ult)) + '</td>' : '') + '</tr>' +
+    '<tr><td>+ Transferencias</td><td style="text-align:center"><input class="amt" id="vTr" inputmode="decimal" maxlength="16" autocomplete="off" placeholder="0" value="' + (act.tr ? miles(act.tr) : '') + '" style="width:150px;text-align:center;font-weight:700"></td><td class="num b" id="vTrS" style="color:var(--ok)"></td>' + (ult ? '<td class="num tiny muted">' + $m(ult.tr || 0) + '</td>' : '') + '</tr>' +
+    '<tr><td>+ Gastos</td><td style="text-align:center"><input class="amt" id="vGa" inputmode="decimal" maxlength="16" autocomplete="off" placeholder="0" value="' + (act.ga ? miles(act.ga) : '') + '" style="width:150px;text-align:center;font-weight:700"></td><td class="num b" id="vGaS" style="color:#b45309"></td>' + (ult ? '<td class="num tiny muted">' + $m(ult.ga || 0) + '</td>' : '') + '</tr></tfoot></table></div></div>';
+  var resps = []; rendicionesV(s).forEach(function (r) { if (r.resp && resps.indexOf(r.resp) < 0) resps.push(r.resp); });
+  var ta = turnoValores();
+  h += '<div><div class="card hero" style="margin-bottom:14px"><div class="l">TOTAL GENERAL · ' + SECT_V[s].toUpperCase() + '</div><div class="v" id="vTot" style="font-size:40px">$ 0</div><div class="tiny" id="vPz" style="opacity:.9"></div></div>' +
+    '<div class="card" style="margin-bottom:14px"><div class="bd"><div class="form">' +
+    '<div class="f full"><label>Estación</label><input id="vEst" maxlength="40" value="' + esc(act.estacion || estacionV()) + '"></div>' +
+    '<div class="f full"><label>Turno</label><div class="chips" id="vTu">' + ['M', 'T', 'N'].map(function (k) { return '<button class="chip' + (act.turno === k ? ' on' : '') + '" data-vt="' + k + '" type="button">' + TURNOS_V[k][0] + ' <span class="tiny" style="opacity:.75;color:inherit">' + TURNOS_V[k][1] + '</span></button>'; }).join('') + '</div>' +
+    '<div class="tiny muted" style="margin-top:6px">' + (act.id ? 'Turno y fecha de la rendición guardada.' : act.auto ? 'Turno automático según la hora' + (ta.gracia && ta.turno === act.turno ? ' (en los 30 minutos de gracia: si ya entraste al turno nuevo, elegilo a mano)' : '') + '.' : 'Turno elegido a mano. <a href="#" id="vAuto">Volver a automático</a>') + '</div></div>' +
+    '<div class="f"><label>Fecha del turno</label><input type="date" id="vFe" value="' + esc(act.fecha) + '"></div>' +
+    '<div class="f"><label>Responsable</label><input id="vRe" maxlength="40" autocomplete="off" list="vReL" value="' + esc(act.resp || '') + '"><datalist id="vReL">' + resps.slice(0, 30).map(function (x) { return '<option value="' + esc(x) + '">'; }).join('') + '</datalist></div>' +
+    '<div class="f full"><label>Detalle de los gastos (opcional)</label><input id="vDe" maxlength="120" autocomplete="off" value="' + esc(act.det || '') + '"></div></div></div></div>' +
+    '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px"><button class="btn pri lg" id="vImp" style="grid-column:1/-1;height:54px;font-size:18px">🖨️ ' + (act.id ? 'Guardar cambios e imprimir' : 'Guardar e imprimir') + '</button><button class="btn" id="vGua">' + (act.id ? 'Guardar cambios' : 'Guardar') + '</button><button class="btn" id="vNue">Nuevo conteo</button></div>' +
+    '<div id="vMsg" class="small" style="min-height:20px;margin-top:8px;font-weight:600"></div></div></div>';
+  // historial
+  var hist = rendicionesV(s, F0.borr).filter(function (r) { return (!F0.fF || r.fecha === F0.fF) && (!F0.fT || r.turno === F0.fT) && (!F0.fR || String(r.resp || '').toLowerCase().indexOf(F0.fR.toLowerCase()) >= 0); });
+  h += '<div class="card mt"><div class="hd"><h3>Rendiciones de ' + SECT_V[s] + '</h3><span class="r"><button class="btn sm" id="vCsv">Exportar a Excel</button></span></div>' +
+    '<div class="bd" style="padding-bottom:0"><div class="bar" style="margin-bottom:10px"><div class="f"><label>Fecha</label><input type="date" id="vfF" value="' + esc(F0.fF) + '"></div><div class="f"><label>Turno</label><select id="vfT" style="height:44px;border:1.5px solid var(--line);border-radius:11px;padding:0 10px">' + opts([['', 'Todos'], ['M', 'Mañana'], ['T', 'Tarde'], ['N', 'Noche']], F0.fT) + '</select></div><div class="f grow"><label>Responsable</label><input id="vfR" value="' + esc(F0.fR) + '" placeholder="Buscar responsable"></div><label class="check"><input type="checkbox" id="vfB"' + (F0.borr ? ' checked' : '') + '> Ver borradas</label>' + (F0.fF || F0.fT || F0.fR ? '<button class="btn sm ghost" id="vfX">Limpiar filtros</button>' : '') + '</div></div>' +
+    '<div class="bd p0 tw maxh"><table class="t"><thead><tr><th>Fecha</th><th>Turno</th><th>Responsable</th><th>Guardado</th><th class="num">Efectivo</th><th class="num">Transf.</th><th class="num">Gastos</th><th class="num">Total</th><th></th></tr></thead><tbody>' +
+    (hist.length ? hist.slice(0, 300).map(function (r) {
+      return '<tr' + (r.id === act.id ? ' style="background:#fff7e6"' : r.borrado ? ' style="opacity:.5"' : '') + '><td><b>' + dmy(r.fecha) + '</b></td><td>' + TURNOS_V[r.turno][0] + '</td><td>' + esc(r.resp || '—') + '</td><td class="small">' + dmy(r.creado) + ' ' + String(r.creado).slice(11, 16) + (r.ed ? '<div class="tiny muted">Editada ' + r.ed + (r.ed === 1 ? ' vez' : ' veces') + ' · última ' + dmy(r.mod).slice(0, 5) + ' ' + String(r.mod).slice(11, 16) + '</div>' : '') + (r.borrado ? '<div class="tiny" style="color:var(--err)">Borrada ' + dmy(r.borrado) + '</div>' : '') + '</td>' +
+        '<td class="num">' + $m(efectivoV(r)) + '</td><td class="num">' + $m(r.tr || 0) + '</td><td class="num">' + $m(r.ga || 0) + '</td><td class="num b">' + $m(totalV(r)) + '</td>' +
+        '<td style="white-space:nowrap;text-align:right"><button class="btn sm" data-vver="' + esc(r.id) + '">Ver</button>' + (r.borrado ? '' : ' <button class="btn sm" data-ved="' + esc(r.id) + '">Editar</button> <button class="btn sm" data-vimp="' + esc(r.id) + '">🖨️</button> <button class="btn sm dan" data-vbo="' + esc(r.id) + '">Borrar</button>') + '</td></tr>';
+    }).join('') : '<tr><td colspan="9"><div class="empty"><div class="ic">💵</div><b>' + (F0.fF || F0.fT || F0.fR ? 'No hay rendiciones con esos filtros' : 'Todavía no hay rendiciones de ' + SECT_V[s]) + '</b></div></td></tr>') +
+    '</tbody>' + (hist.length > 1 ? '<tfoot><tr><td colspan="4">' + hist.length + ' rendiciones</td><td class="num">' + $m(hist.reduce(function (a, r) { return a + efectivoV(r); }, 0)) + '</td><td class="num">' + $m(hist.reduce(function (a, r) { return a + (r.tr || 0); }, 0)) + '</td><td class="num">' + $m(hist.reduce(function (a, r) { return a + (r.ga || 0); }, 0)) + '</td><td class="num">' + $m(hist.reduce(function (a, r) { return a + totalV(r); }, 0)) + '</td><td></td></tr></tfoot>' : '') + '</table></div></div>';
+  $('#view').innerHTML = h;
+  // ----- eventos
+  function msg(t, mal) { var m = $('#vMsg'); if (m) { m.textContent = t; m.style.color = mal ? 'var(--err)' : 'var(--ok)'; } }
+  function tocar() { act.sucio = true; grabarBorradorV(act); var m = $('#vMsg'); if (m && m.style.color === 'var(--err)') m.textContent = ''; }
+  function totales() {
+    DEN_V.forEach(function (b) { var n = act.cant[b] || 0; $('[data-vst="' + b + '"]').textContent = $m(b * 100 * n); $('[data-vrow="' + b + '"]').style.background = n ? '#f0f7ff' : ''; });
+    $('#vEf').textContent = $m(efectivoV(act)); $('#vTrS').textContent = $m(act.tr || 0); $('#vGaS').textContent = $m(act.ga || 0);
+    $('#vTot').textContent = $m(totalV(act)); var n = piezasV(act); $('#vPz').textContent = n.toLocaleString('es-AR') + (n === 1 ? ' billete' : ' billetes') + ' · Efectivo ' + $m(efectivoV(act)) + ' + Transferencias ' + $m(act.tr || 0) + ' + Gastos ' + $m(act.ga || 0);
+  }
+  var campos = DEN_V.map(function (b) { return $('[data-vc="' + b + '"]'); }).concat([$('#vTr'), $('#vGa')]);
+  campos.forEach(function (x, i) {
+    x.onfocus = function () { x.select(); };
+    x.onkeydown = function (ev) { var d = ev.key === 'Enter' || ev.key === 'ArrowDown' ? 1 : ev.key === 'ArrowUp' ? -1 : 0; if (!d) return; ev.preventDefault(); var sg = campos[i + d]; if (sg) sg.focus(); else if (d > 0) $('#vImp').focus(); };
+  });
+  DEN_V.forEach(function (b) { var x = $('[data-vc="' + b + '"]'); x.oninput = function () { var v = x.value.replace(/\D/g, '').slice(0, 6); if (v !== x.value) x.value = v; act.cant[b] = Number(v) || 0; if (!act.cant[b]) delete act.cant[b]; tocar(); totales(); }; });
+  ['tr', 'ga'].forEach(function (k) {
+    var x = $(k === 'tr' ? '#vTr' : '#vGa');
+    x.oninput = function () { var v = parseAR(x.value); var mal = v !== null && (isNaN(v) || v < 0); x.classList.toggle('bad', mal); act[k] = mal || v === null ? 0 : v; act[k + 'Mal'] = mal; tocar(); totales(); };
+    x.onblur = function () { if (!act[k + 'Mal']) x.value = act[k] ? miles(act[k]) : ''; };
+  });
+  $('#vEst').oninput = function () { act.estacion = this.value; tocar(); };
+  $('#vRe').oninput = function () { act.resp = this.value; tocar(); };
+  $('#vDe').oninput = function () { act.det = this.value; tocar(); };
+  $('#vFe').onchange = function () { if (!this.value) { this.value = act.fecha; return; } act.fecha = this.value; act.auto = false; tocar(); refrescar(); };
+  $$('[data-vt]').forEach(function (b) { b.onclick = function () { act.turno = b.dataset.vt; act.auto = false; tocar(); refrescar(); }; });
+  if ($('#vAuto')) $('#vAuto').onclick = function (ev) { ev.preventDefault(); var t = turnoValores(); act.auto = true; act.turno = t.turno; act.fecha = t.fecha; tocar(); refrescar(); };
+  $('#vPap').onchange = function () { try { localStorage.setItem(KVP, this.value); } catch (e) { /* nada */ } };
+  $$('[data-vs]').forEach(function (a) { a.onclick = function () { F0.s = a.dataset.vs; F0.act = null; try { localStorage.setItem('propinasBeraza.valores.sector', F0.s); } catch (e) { /* nada */ } refrescar(); }; });
+  function nuevo() { F0.act = vacioV(s); grabarBorradorV(F0.act); refrescar(); setTimeout(function () { var c = $('[data-vc="10"]'); if (c) c.focus(); }, 30); }
+  $('#vNue').onclick = function () { if (act.sucio && hayV(act)) confirmar('Nuevo conteo', '<p>Hay cantidades cargadas que no se guardaron. ¿Empezar un conteo nuevo y descartarlas?</p>', 'Descartar y empezar', 'dan s').then(function (ok) { if (ok) nuevo(); }); else nuevo(); };
+  if ($('#vCancEd')) $('#vCancEd').onclick = function () { var f = function () { nuevo(); toast('Edición cancelada: la rendición quedó como estaba.', 'ok'); }; if (act.sucio) confirmar('Cancelar edición', '<p>Los cambios que hiciste no se guardan.</p>', 'Cancelar edición', 'dan s').then(function (ok) { if (ok) f(); }); else f(); };
+  function guardarV(imprimirDespues) {
+    if (act.trMal || act.gaMal) { msg('Hay un importe de transferencias o gastos mal escrito. Ejemplos válidos: 1500, 1.500 o 1.500,50.', true); return; }
+    if (!hayV(act)) { msg('Cargá al menos un importe antes de guardar.', true); return; }
+    if (!act.fecha || !TURNOS_V[act.turno]) { msg('Elegí la fecha y el turno.', true); return; }
+    var dup = (D.valores || []).filter(function (r) { return !r.borrado && r.sector === s && r.fecha === act.fecha && r.turno === act.turno && r.id !== act.id; })[0];
+    var hacer = function () {
+      var r = registrarRendicionV(act); F0.act = Object.assign({}, act, { id: r.id, sucio: false, auto: false, trMal: false, gaMal: false }); grabarBorradorV(F0.act);
+      refrescar(); msg(r._nuevo ? 'Rendición guardada.' : 'Cambios guardados (quedó registrada la modificación).');
+      if (imprimirDespues) imprimirValores(r);
+    };
+    if (dup) confirmar('Ya hay una rendición de ese turno', '<p>Ya está guardada la rendición de <b>' + SECT_V[s] + '</b> del <b>' + dmy(dup.fecha) + '</b>, turno <b>' + TURNOS_V[dup.turno][0] + '</b> (' + esc(dup.resp || 'sin responsable') + ', ' + $m(totalV(dup)) + ').</p><p>¿Guardar otra rendición para el mismo turno? Si querías corregir esa, cancelá y tocá <b>Editar</b> en la lista.</p>', 'Guardar otra').then(function (ok) { if (ok) hacer(); });
+    else hacer();
+  }
+  $('#vGua').onclick = function () { guardarV(false); };
+  $('#vImp').onclick = function () { guardarV(true); };
+  var buscar = function (id) { return (D.valores || []).find(function (r) { return r.id === id; }); };
+  $$('[data-vver]').forEach(function (b) { b.onclick = function () { verRendicionV(buscar(b.dataset.vver)); }; });
+  $$('[data-vimp]').forEach(function (b) { b.onclick = function () { imprimirValores(buscar(b.dataset.vimp)); }; });
+  $$('[data-ved]').forEach(function (b) { b.onclick = function () { editarRendicionV(buscar(b.dataset.ved)); }; });
+  $$('[data-vbo]').forEach(function (b) { b.onclick = function () { borrarRendicionV(buscar(b.dataset.vbo)); }; });
+  $('#vfF').onchange = function () { F0.fF = this.value; refrescar(); };
+  $('#vfT').onchange = function () { F0.fT = this.value; refrescar(); };
+  $('#vfR').onchange = function () { F0.fR = this.value.trim(); refrescar(); };
+  $('#vfB').onchange = function () { F0.borr = this.checked; refrescar(); };
+  if ($('#vfX')) $('#vfX').onclick = function () { F0.fF = F0.fT = F0.fR = ''; refrescar(); };
+  $('#vCsv').onclick = function () {
+    csv('valores_' + s.toLowerCase() + '_' + hoy() + '.csv', [['Sector', 'Estación', 'Fecha', 'Turno', 'Responsable'].concat(DEN_V.map(function (b) { return 'Billetes $' + miles(b * 100); })).concat(['Total efectivo', 'Transferencias', 'Gastos', 'Detalle gastos', 'TOTAL GENERAL', 'Guardado', 'Ediciones', 'Estado'])]
+      .concat(hist.map(function (r) { return [SECT_V[r.sector], r.estacion || '', dmy(r.fecha), TURNOS_V[r.turno][0], r.resp || ''].concat(DEN_V.map(function (b) { return (r.cant || {})[b] || 0; })).concat([csvNum(efectivoV(r)), csvNum(r.tr || 0), csvNum(r.ga || 0), r.det || '', csvNum(totalV(r)), dmy(r.creado) + ' ' + String(r.creado).slice(11, 16), r.ed || 0, r.borrado ? 'Borrada' : 'Vigente']); })));
+  };
+  totales();
+  clearInterval(window.__relojVal);
+  window.__relojVal = setInterval(function () { // con la página abierta, el turno automático se mueve solo
+    if (ACT !== 'valores' || !$('#vTot')) { clearInterval(window.__relojVal); return; }
+    var a = F.val && F.val.act; if (!a || a.id || !a.auto || hayV(a)) return;
+    var t = turnoValores(); if (t.turno !== a.turno || t.fecha !== a.fecha) { a.turno = t.turno; a.fecha = t.fecha; refrescar(); }
+  }, 30000);
+  if (!act.sucio && !act.id) setTimeout(function () { var c = $('[data-vc="10"]'); if (c && document.activeElement === document.body) c.focus(); }, 60);
+}
+/** Guarda una rendición nueva o los cambios de una existente (queda registrado qué se modificó). */
+function registrarRendicionV(a) {
+  D.valores = D.valores || [];
+  var datos = { sector: a.sector, estacion: String(a.estacion || '').trim() || estacionV(), fecha: a.fecha, turno: a.turno, resp: String(a.resp || '').trim(), cant: {}, tr: a.tr || 0, ga: a.ga || 0, det: String(a.det || '').trim() };
+  DEN_V.forEach(function (b) { var n = Math.max(0, Math.floor(Number((a.cant || {})[b]) || 0)); if (n) datos.cant[b] = n; });
+  if (datos.estacion !== estacionV()) D.config.estacionValores = datos.estacion;
+  var r = a.id ? D.valores.find(function (x) { return x.id === a.id; }) : null, ts = ahora();
+  if (!r) {
+    r = Object.assign({ id: uid('V'), creado: ts, quien: adminNombre(), ed: 0, hist: [] }, datos); r._nuevo = true;
+    D.valores.push(r);
+    bitacora('VALORES', 'Rendición ' + SECT_V[r.sector] + ' · ' + dmy(r.fecha) + ' ' + TURNOS_V[r.turno][0] + ' · ' + (r.resp || 'sin responsable') + ' · total ' + $m(totalV(r)));
+  } else {
+    var c = cambiosV(r, datos);
+    if (c.length) {
+      r.hist = r.hist || []; r.hist.push({ ts: ts, quien: adminNombre(), cambios: c, antes: { cant: Object.assign({}, r.cant), tr: r.tr, ga: r.ga, total: totalV(r) } });
+      Object.assign(r, datos); r.ed = (r.ed || 0) + 1; r.mod = ts;
+      bitacora('VALORES', 'Modificada rendición ' + SECT_V[r.sector] + ' · ' + dmy(r.fecha) + ' ' + TURNOS_V[r.turno][0] + ' · ' + c.join(' · '));
+    }
+    delete r._nuevo;
+  }
+  guardar();
+  var out = Object.assign({}, r); if (r._nuevo) { out._nuevo = true; delete r._nuevo; } return out;
+}
+function cambiosV(r, n) {
+  var c = [];
+  if (r.fecha !== n.fecha) c.push('Fecha ' + dmy(r.fecha) + ' → ' + dmy(n.fecha));
+  if (r.turno !== n.turno) c.push('Turno ' + TURNOS_V[r.turno][0] + ' → ' + TURNOS_V[n.turno][0]);
+  if ((r.resp || '') !== n.resp) c.push('Responsable ' + (r.resp || '—') + ' → ' + (n.resp || '—'));
+  if ((r.estacion || '') !== n.estacion) c.push('Estación ' + (r.estacion || '—') + ' → ' + n.estacion);
+  DEN_V.forEach(function (b) { var x = (r.cant || {})[b] || 0, y = n.cant[b] || 0; if (x !== y) c.push('$' + miles(b * 100) + ': ' + x + ' → ' + y + ' billetes'); });
+  if ((r.tr || 0) !== n.tr) c.push('Transferencias ' + $m(r.tr || 0) + ' → ' + $m(n.tr));
+  if ((r.ga || 0) !== n.ga) c.push('Gastos ' + $m(r.ga || 0) + ' → ' + $m(n.ga));
+  if ((r.det || '') !== n.det) c.push('Detalle de gastos cambiado');
+  var t0 = totalV(r), t1 = totalV(n); if (t0 !== t1) c.push('Total ' + $m(t0) + ' → ' + $m(t1));
+  return c;
+}
+function editarRendicionV(r) {
+  if (!r) return;
+  var F0 = F.val, act = F0.act, f = function () { F0.s = r.sector; F0.act = { id: r.id, sector: r.sector, cant: Object.assign({}, r.cant), turno: r.turno, fecha: r.fecha, auto: false, resp: r.resp || '', tr: r.tr || 0, ga: r.ga || 0, det: r.det || '', estacion: r.estacion || estacionV(), sucio: false }; grabarBorradorV(F0.act); refrescar(); window.scrollTo({ top: 0 }); setTimeout(function () { var c = $('[data-vc="10"]'); if (c) c.focus(); }, 60); };
+  if (act && act.sucio && hayV(act) && act.id !== r.id) confirmar('Editar otra rendición', '<p>Hay un conteo cargado sin guardar. Si seguís, se descarta.</p>', 'Descartar y editar', 'dan s').then(function (ok) { if (ok) f(); }); else f();
+}
+function borrarRendicionV(r) {
+  if (!r) return;
+  modal('Borrar rendición', '<div class="banner warn">🗑️ <div>Se borra la rendición de <b>' + SECT_V[r.sector] + '</b> del <b>' + dmy(r.fecha) + '</b>, turno <b>' + TURNOS_V[r.turno][0] + '</b> (' + esc(r.resp || 'sin responsable') + ', total ' + $m(totalV(r)) + '). Deja de aparecer en la lista; queda anotado en el registro de cambios y se puede ver con <b>Ver borradas</b>.</div></div><div class="f"><label>Motivo (opcional)</label><input id="vbM" placeholder="Ej. Cargada dos veces"></div>',
+    [{ t: 'Cancelar' }, { t: 'Borrar', c: 'dan s', fn: function (ov) {
+      var m = $('#vbM', ov).value.trim(); r.borrado = ahora(); r.borradoPor = adminNombre(); r.borradoMotivo = m; r.mod = r.borrado;
+      bitacora('VALORES', 'Borrada rendición ' + SECT_V[r.sector] + ' · ' + dmy(r.fecha) + ' ' + TURNOS_V[r.turno][0] + ' · total ' + $m(totalV(r)) + (m ? ' · ' + m : ''));
+      guardar(); if (F.val && F.val.act && F.val.act.id === r.id) { F.val.act = vacioV(r.sector); grabarBorradorV(F.val.act); }
+      toast('Rendición borrada.', 'ok'); refrescar();
+    } }]);
+}
+function verRendicionV(r) {
+  if (!r) return;
+  var html = '<div class="kv" style="grid-template-columns:repeat(auto-fit,minmax(130px,1fr));margin-bottom:12px"><div><span>Estación</span><b style="font-size:14px">' + esc(r.estacion || '') + '</b></div><div><span>Sector</span><b style="font-size:14px">' + SECT_V[r.sector] + '</b></div><div><span>Fecha</span><b style="font-size:14px">' + dmy(r.fecha) + '</b></div><div><span>Turno</span><b style="font-size:14px">' + TURNOS_V[r.turno][0] + '</b></div><div><span>Responsable</span><b style="font-size:14px">' + esc(r.resp || '—') + '</b></div></div>' +
+    (r.borrado ? '<div class="banner err">Borrada el ' + dmy(r.borrado) + ' ' + String(r.borrado).slice(11, 16) + ' por ' + esc(r.borradoPor || '') + (r.borradoMotivo ? ': ' + esc(r.borradoMotivo) : '') + '</div>' : '') +
+    '<table class="t"><thead><tr><th>Billete</th><th class="num">Cantidad</th><th class="num">Total</th></tr></thead><tbody>' + DEN_V.filter(function (b) { return (r.cant || {})[b]; }).map(function (b) { return '<tr><td>$ ' + miles(b * 100) + '</td><td class="num">' + r.cant[b] + '</td><td class="num b">' + $m(b * 100 * r.cant[b]) + '</td></tr>'; }).join('') +
+    '<tr class="tot"><td>Total efectivo</td><td class="num">' + piezasV(r) + '</td><td class="num">' + $m(efectivoV(r)) + '</td></tr><tr><td>+ Transferencias</td><td></td><td class="num">' + $m(r.tr || 0) + '</td></tr><tr><td>+ Gastos' + (r.det ? '<div class="tiny muted">' + esc(r.det) + '</div>' : '') + '</td><td></td><td class="num">' + $m(r.ga || 0) + '</td></tr><tr class="tot"><td><b>TOTAL GENERAL</b></td><td></td><td class="num" style="font-size:18px"><b>' + $m(totalV(r)) + '</b></td></tr></tbody></table>' +
+    '<h4 style="margin:16px 0 6px">Registro</h4><div class="small">Guardada el ' + dmy(r.creado) + ' ' + String(r.creado).slice(11, 16) + (r.quien ? ' por ' + esc(r.quien) : '') + '</div>' +
+    ((r.hist || []).length ? (r.hist || []).slice().reverse().map(function (x) { return '<div class="small" style="padding:6px 0;border-top:1px solid var(--line2)"><b>Modificada ' + dmy(x.ts) + ' ' + String(x.ts).slice(11, 16) + '</b> · ' + esc(x.quien || '') + '<div class="tiny muted">' + x.cambios.map(esc).join(' · ') + '</div></div>'; }).join('') : '<div class="tiny muted">Sin modificaciones.</div>');
+  modal('Rendición ' + SECT_V[r.sector] + ' · ' + dmy(r.fecha) + ' · ' + TURNOS_V[r.turno][0], html, [{ t: 'Cerrar' }].concat(r.borrado ? [] : [{ t: 'Editar', fn: function () { setTimeout(function () { if (ACT !== 'valores') ir('valores'); editarRendicionV(r); }, 250); } }, { t: '🖨️ Imprimir', c: 'pri', fn: function () { imprimirValores(r); return false; } }]), 'lg');
+}
+/* ---------- ticket Epson (80 / 58 mm) o A4, en blanco y negro */
+function ticketValores(r, pap) {
+  var est = String(r.estacion || estacionV()).toUpperCase(), fh = function (t) { return dmy(t).slice(0, 5) + ' ' + String(t).slice(11, 16); }, a = ahora();
+  var css = '@page{margin:0;size:' + (pap === 'a4' ? 'A4' : (pap === 't58' ? '58mm' : '80mm') + ' auto') + '}*{box-sizing:border-box}html,body{margin:0;padding:0;background:#fff;color:#000}' +
+    'body{font-family:Arial,Helvetica,sans-serif;line-height:1.35;-webkit-print-color-adjust:exact}' +
+    '#t{margin:0 auto}#t.t80{width:72mm;padding:2mm 1mm 6mm;font-size:12px}#t.t58{width:48mm;padding:2mm 0 6mm;font-size:10px}#t.a4{width:120mm;padding:14mm 0 0;font-size:16px}' +
+    'img{display:block;margin:0 auto 1mm;width:55%}h3{text-align:center;margin:0 0 1mm;font-size:1.25em}p{margin:0;overflow-wrap:anywhere}table{width:100%;border-collapse:collapse}' +
+    'td,th{padding:.5mm 0;text-align:right;font-weight:600;font-variant-numeric:tabular-nums}td:first-child,th:first-child{text-align:left}th{border-bottom:1px solid #000}' +
+    '.dat{border-top:1px dashed #000;border-bottom:1px dashed #000;padding:1mm 0;margin:1mm 0}.res{border-top:1px solid #000;margin-top:1mm}' +
+    '.tt{border:2.5px solid #000;margin-top:2mm;padding:1mm;text-align:center;font-weight:700}.tt b{display:block;font-size:1.8em;line-height:1.2;white-space:nowrap}' +
+    '.firma{margin-top:12mm;border-top:1px solid #000;text-align:center}';
+  return '<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Valores ' + SECT_V[r.sector] + ' ' + dmy(r.fecha) + '</title><style>' + css + '</style></head><body><div id="t" class="' + pap + '">' +
+    '<img src="' + VALORES_LOGO + '" alt=""><h3>' + esc(est) + '</h3><h3>CONTEO DE BILLETES</h3>' +
+    '<div class="dat"><p><b>Sector: ' + SECT_V[r.sector].toUpperCase() + '</b></p><p><b>Turno: ' + TURNOS_V[r.turno][0] + '</b> (' + TURNOS_V[r.turno][1] + ')</p><p>Fecha del turno: ' + dmy(r.fecha) + '</p>' + (r.resp ? '<p>Responsable: ' + esc(r.resp) + '</p>' : '') + '<p>Impreso: ' + fh(a) + '</p>' + (r.ed ? '<p>Editado: ' + fh(r.mod) + (r.ed > 1 ? ' (' + r.ed + ' veces)' : '') + '</p>' : '') + (r.borrado ? '<p><b>RENDICIÓN BORRADA</b></p>' : '') + '</div>' +
+    '<table><tr><th>Billete</th><th>Cant.</th><th>Total</th></tr>' + DEN_V.map(function (b) { var n = (r.cant || {})[b] || 0; return '<tr><td>$' + miles(b * 100) + '</td><td>' + n.toLocaleString('es-AR') + '</td><td>' + $w(b * 100 * n) + '</td></tr>'; }).join('') + '</table>' +
+    '<table class="res"><tr><td>Total efectivo</td><td>' + $w(efectivoV(r)) + '</td></tr><tr><td>+ Transferencias</td><td>' + $w(r.tr || 0) + '</td></tr><tr><td>+ Gastos</td><td>' + $w(r.ga || 0) + '</td></tr></table>' + (r.det ? '<p>Detalle gastos: ' + esc(r.det) + '</p>' : '') +
+    '<div class="tt">TOTAL GENERAL<b>' + $w(totalV(r)) + '</b></div><p>Cantidad de billetes: ' + piezasV(r).toLocaleString('es-AR') + '</p>' +
+    '<div class="firma">Firma del responsable</div></div></body></html>';
+}
+/** Imprime en la Epson: mide el ticket y le pone el largo justo a la hoja (así no corta ni deja papel de más). */
+function imprimirValores(r, pap) {
+  if (!r) return;
+  pap = pap || papelV();
+  var html = ticketValores(r, pap); window.__ultimoTicket = html; window.__ultimoPapel = pap;
+  var fr = document.createElement('iframe'); fr.setAttribute('aria-hidden', 'true');
+  fr.style.cssText = 'position:fixed;left:-10000px;top:0;width:' + (pap === 'a4' ? '210mm' : pap === 't58' ? '58mm' : '80mm') + ';height:600px;border:0';
+  document.body.appendChild(fr);
+  var d = fr.contentWindow.document; d.open(); d.write(html); d.close();
+  var img = d.querySelector('img');
+  Promise.race([img && img.decode ? img.decode().catch(function () {}) : Promise.resolve(), new Promise(function (z) { setTimeout(z, 700); })]).then(function () {
+    try {
+      if (pap !== 'a4') { var alto = Math.max(Math.ceil(d.getElementById('t').offsetHeight * 25.4 / 96) + 4, pap === 't58' ? 60 : 82); var st = d.createElement('style'); st.textContent = '@page{margin:0;size:' + (pap === 't58' ? '58mm ' : '80mm ') + alto + 'mm}'; d.head.appendChild(st); window.__ultimoAlto = alto; }
+      if (!window.__sinImprimir) { fr.contentWindow.focus(); fr.contentWindow.print(); }
+    } catch (e) { toast('No se pudo abrir la impresión: ' + e.message, 'err'); }
+    setTimeout(function () { fr.remove(); }, 60000);
+  });
+  toast('Imprimiendo rendición de ' + SECT_V[r.sector] + ' (' + (pap === 'a4' ? 'A4' : pap === 't58' ? '58 mm' : '80 mm') + ').', 'ok');
+}
+
 /* ===================================================================== CAJA */
 function pCaja() {
   var f = F.caja = F.caja || {};
@@ -2836,10 +3079,10 @@ $('#fileRestore').onchange = function () {
 };
 
 /* ---------- arranque */
-var PANT = { cierre: pCierre, turnos: pTurnos, cadauno: pCadaUno, recibi: pRecibi, playa: pCargar, paquete: pPaquete, paquetes: pPaquetes, inicio: pInicio, cargar: pCargar, entregar: pEntregar, caja: pCaja, reportes: pReportes, historial: pHistorial, empleados: pEmpleados, ajustes: pAjustes };
+var PANT = { valores: pValores, cierre: pCierre, turnos: pTurnos, cadauno: pCadaUno, recibi: pRecibi, playa: pCargar, paquete: pPaquete, paquetes: pPaquetes, inicio: pInicio, cargar: pCargar, entregar: pEntregar, caja: pCaja, reportes: pReportes, historial: pHistorial, empleados: pEmpleados, ajustes: pAjustes };
 window.addEventListener('beforeunload', function (ev) { if (tG) guardarAhora(); if (sucio && sucio()) { ev.preventDefault(); ev.returnValue = ''; } });
 try { var bc = new BroadcastChannel('propinasBeraza'); bc.onmessage = function (ev) { if (ev.data === 'hola') bc.postMessage('ya'); else if (ev.data === 'ya') toast('El sistema ya está abierto en otra pestaña. Usá una sola para no pisar datos.', 'err'); }; bc.postMessage('hola'); } catch (e) { /* sin BroadcastChannel */ }
-window.__propinas = { get D() { return D; }, calc: calc, cajaDe: cajaDe, resumenSector: resumenSector, pendienteHasta: pendienteHasta, diasTrabajados: diasTrabajados, repartir: repartir, desglose: desglose, textoBilletes: textoBilletes, registrarEntrega: registrarEntrega, anularEntrega: anularEntrega, guardarEmpleado: guardarEmpleado, reporteDiario: reporteDiario, reportePeriodo: reportePeriodo, reporteEntrega: reporteEntrega, reportePaquetes: reportePaquetes, comprobanteEntrega: comprobanteEntrega, guardarRecibo: guardarRecibo, recibio: recibio, fichaEmpleado: fichaEmpleado, pagosVisibles: pagosVisibles, registrarRegalo: registrarRegalo, armarSobres: armarSobres, ventanaSobres: ventanaSobres, leerCumples: leerCumples, emparejarCumples: emparejarCumples, anularRegalo: anularRegalo, cumplesCerca: cumplesCerca, cumplesSemana: cumplesSemana, diasHastaCumple: diasHastaCumple, saldoCaja: saldoCaja, migrar: migrar, guardarAhora: guardarAhora, ir: ir, filasMovimientos: filasMovimientos, carpeta: function () { return CARP; }, escribirCarpeta: escribirCarpeta, nube: function () { return NUBE; }, subirNube: subirNube, registrarCarga: registrarCarga, registrarPaquete: registrarPaquete, arqueo: arqueo, anularPaquetes: anularPaquetes, csvTexto: csvTexto, unirDocs: unirDocs, turnoYFecha: function () { return turnoYFecha(); }, registrarObsPaquete: registrarObsPaquete, estadoPaq: estadoPaq, totalEfectivo: totalEfectivo, ticketPaquete: ticketPaquete, controlDia: controlDia, paqList: paqList, registrarCorreccion: registrarCorreccion, construirCargas: construirCargas, comprobanteEntrega: comprobanteEntrega, comprobanteDia: comprobanteDia, generarReporte: function (r) { return generarReporte(r); }, playa: function () { return PL; } };
+window.__propinas = { get D() { return D; }, calc: calc, cajaDe: cajaDe, resumenSector: resumenSector, pendienteHasta: pendienteHasta, diasTrabajados: diasTrabajados, repartir: repartir, desglose: desglose, textoBilletes: textoBilletes, registrarEntrega: registrarEntrega, anularEntrega: anularEntrega, guardarEmpleado: guardarEmpleado, reporteDiario: reporteDiario, reportePeriodo: reportePeriodo, reporteEntrega: reporteEntrega, reportePaquetes: reportePaquetes, comprobanteEntrega: comprobanteEntrega, guardarRecibo: guardarRecibo, recibio: recibio, fichaEmpleado: fichaEmpleado, pagosVisibles: pagosVisibles, registrarRegalo: registrarRegalo, registrarRendicionV: registrarRendicionV, turnoValores: turnoValores, totalV: totalV, efectivoV: efectivoV, imprimirValores: imprimirValores, ticketValores: ticketValores, armarSobres: armarSobres, ventanaSobres: ventanaSobres, leerCumples: leerCumples, emparejarCumples: emparejarCumples, anularRegalo: anularRegalo, cumplesCerca: cumplesCerca, cumplesSemana: cumplesSemana, diasHastaCumple: diasHastaCumple, saldoCaja: saldoCaja, migrar: migrar, guardarAhora: guardarAhora, ir: ir, filasMovimientos: filasMovimientos, carpeta: function () { return CARP; }, escribirCarpeta: escribirCarpeta, nube: function () { return NUBE; }, subirNube: subirNube, registrarCarga: registrarCarga, registrarPaquete: registrarPaquete, arqueo: arqueo, anularPaquetes: anularPaquetes, csvTexto: csvTexto, unirDocs: unirDocs, turnoYFecha: function () { return turnoYFecha(); }, registrarObsPaquete: registrarObsPaquete, estadoPaq: estadoPaq, totalEfectivo: totalEfectivo, ticketPaquete: ticketPaquete, controlDia: controlDia, paqList: paqList, registrarCorreccion: registrarCorreccion, construirCargas: construirCargas, comprobanteEntrega: comprobanteEntrega, comprobanteDia: comprobanteDia, generarReporte: function (r) { return generarReporte(r); }, playa: function () { return PL; } };
 if (/^https?:$/.test(location.protocol)) document.body.classList.add('bloq');
 /* Si algo del arranque se traba o falla, la pantalla nunca queda en blanco: se muestra la app y un aviso con el paso. */
 function destrabar(motivo) {
