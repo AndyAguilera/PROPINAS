@@ -90,15 +90,90 @@ const esId = x => typeof x === 'string' && /^[\w|\-.:]{1,80}$/.test(x);
 const hash = arr => { const o = {}; for (let i = 0; arr && i < arr.length; i += 2) o[arr[i]] = arr[i + 1]; return o; };
 const num = o => { const r = {}; Object.keys(o).forEach(k => { r[k] = Number(o[k]); }); return r; };
 
+
+/* ---------- VALORES: conteo de billetes por turno (PLAYA y FULL). Usuario "valores", SIN contraseña: lo usan los chicos en la estación.
+ * Solo puede leer y escribir las rendiciones (propinas:valores); no ve ni toca nada de las propinas. */
+const VAL = 'propinas:valores', VALCFG = 'propinas:valores:cfg';
+const DEN_V = [10, 20, 50, 100, 200, 500, 1000, 2000, 10000, 20000], TURN_V = { M: 'Mañana', T: 'Tarde', N: 'Noche' }, SECT_V = { PLAYA: 'Playa', FULL: 'Full' };
+const pesos = c => (c < 0 ? '-$ ' : '$ ') + Math.floor(Math.abs(c) / 100).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.') + (Math.abs(c) % 100 ? ',' + String(Math.abs(c) % 100).padStart(2, '0') : '');
+const efectivoV = r => DEN_V.reduce((a, b) => a + b * 100 * ((r.cant || {})[b] || 0), 0), totalV = r => efectivoV(r) + (r.tr || 0) + (r.ga || 0);
+function limpiarV(b) {
+  if (!b || typeof b !== 'object' || !esId(b.id)) return { error: 'Datos inválidos.' };
+  if (!SECT_V[b.sector]) return { error: 'Elegí el sector: Playa o Full.' };
+  if (!esFecha(b.fecha)) return { error: 'Fecha inválida.' };
+  if (!TURN_V[b.turno]) return { error: 'Elegí el turno.' };
+  const cant = {};
+  for (const d of DEN_V) { const n = Number((b.cant || {})[d] || 0); if (!(n >= 0) || Math.round(n) !== n || n > 999999) return { error: 'Cantidad de billetes inválida.' }; if (n) cant[d] = n; }
+  const tr = Number(b.tr || 0), ga = Number(b.ga || 0);
+  if (!(tr >= 0) || !(ga >= 0) || Math.round(tr) !== tr || Math.round(ga) !== ga || tr > 1e12 || ga > 1e12) return { error: 'Importe inválido.' };
+  const r = { sector: b.sector, estacion: String(b.estacion || '').trim().slice(0, 40), fecha: b.fecha, turno: b.turno, resp: String(b.resp || '').trim().slice(0, 40), cant, tr, ga, det: String(b.det || '').trim().slice(0, 120) };
+  if (!DEN_V.some(d => cant[d]) && !tr && !ga) return { error: 'Cargá al menos un importe.' };
+  return { r };
+}
+function cambiosV(r, n) {
+  const c = [];
+  if (r.fecha !== n.fecha) c.push('Fecha ' + r.fecha.split('-').reverse().join('/') + ' → ' + n.fecha.split('-').reverse().join('/'));
+  if (r.turno !== n.turno) c.push('Turno ' + TURN_V[r.turno] + ' → ' + TURN_V[n.turno]);
+  if (r.sector !== n.sector) c.push('Sector ' + SECT_V[r.sector] + ' → ' + SECT_V[n.sector]);
+  if ((r.resp || '') !== n.resp) c.push('Responsable ' + (r.resp || '—') + ' → ' + (n.resp || '—'));
+  if ((r.estacion || '') !== n.estacion) c.push('Estación ' + (r.estacion || '—') + ' → ' + n.estacion);
+  DEN_V.forEach(b => { const x = (r.cant || {})[b] || 0, y = n.cant[b] || 0; if (x !== y) c.push(pesos(b * 100).replace('$ ', '$') + ': ' + x + ' → ' + y + ' billetes'); });
+  if ((r.tr || 0) !== n.tr) c.push('Transferencias ' + pesos(r.tr || 0) + ' → ' + pesos(n.tr));
+  if ((r.ga || 0) !== n.ga) c.push('Gastos ' + pesos(r.ga || 0) + ' → ' + pesos(n.ga));
+  if ((r.det || '') !== n.det) c.push('Detalle de gastos cambiado');
+  const t0 = totalV(r), t1 = totalV(n); if (t0 !== t1) c.push('Total ' + pesos(t0) + ' → ' + pesos(t1));
+  return c;
+}
+async function manejarValores(req, res, q, op) {
+  if (req.method === 'GET') {
+    const [h, cfg] = await redis([['HGETALL', VAL], ['GET', VALCFG]]);
+    const desde = q.has('todo') ? '' : new Date(Date.now() - 3 * 3600000 - 200 * 86400000).toISOString().slice(0, 10);
+    const lst = []; for (let i = 1; i < (h || []).length; i += 2) { try { const r = JSON.parse(h[i]); if (!desde || r.fecha >= desde) lst.push(r); } catch (e) { /* ignora */ } }
+    return enviar(res, 200, { rol: 'valores', valores: lst, estacion: cfg || 'YPF Alberti', todo: !desde, total: (h || []).length / 2 });
+  }
+  if (req.method !== 'POST') return enviar(res, 405, { error: 'Método no permitido.' });
+  const b = await leerCuerpo(req), ts = ahoraAR(), quien = 'Usuario VALORES';
+  if (op === 'valor') {
+    const l = limpiarV(b); if (l.error) return enviar(res, 400, { error: l.error });
+    const [act] = await redis([['HGET', VAL, b.id]]);
+    if (!act) {
+      const r = Object.assign({ id: b.id, creado: ts, quien, ed: 0, hist: [] }, l.r);
+      const [nuevo] = await redis([['HSETNX', VAL, b.id, JSON.stringify(r)]]);
+      if (!nuevo) { const [ya] = await redis([['HGET', VAL, b.id]]); return enviar(res, 200, { valor: JSON.parse(ya), dup: true }); }
+      if (l.r.estacion) await redis([['SET', VALCFG, l.r.estacion]]);
+      return enviar(res, 200, { valor: r, nuevo: true });
+    }
+    const r = JSON.parse(act);
+    if (r.borrado) return enviar(res, 400, { error: 'Esa rendición está borrada.' });
+    if (String(b.base || '') !== String(r.mod || r.creado)) return enviar(res, 409, { error: 'Otra computadora modificó esta rendición mientras la editabas. Se recargó con lo último: revisala y volvé a corregir.', valor: r });
+    const c = cambiosV(r, l.r);
+    if (!c.length) return enviar(res, 200, { valor: r, sinCambios: true });
+    r.hist = r.hist || []; r.hist.push({ ts, quien, cambios: c, antes: { cant: r.cant, tr: r.tr, ga: r.ga, total: totalV(r) } });
+    Object.assign(r, l.r); r.ed = (r.ed || 0) + 1; r.mod = ts;
+    await redis([['HSET', VAL, r.id, JSON.stringify(r)]].concat(l.r.estacion ? [['SET', VALCFG, l.r.estacion]] : []));
+    return enviar(res, 200, { valor: r });
+  }
+  if (op === 'valborrar') {
+    if (!esId(b.id)) return enviar(res, 400, { error: 'Datos inválidos.' });
+    const [act] = await redis([['HGET', VAL, b.id]]); if (!act) return enviar(res, 404, { error: 'La rendición no existe.' });
+    const r = JSON.parse(act); if (r.borrado) return enviar(res, 200, { valor: r });
+    r.borrado = ts; r.borradoPor = quien; r.borradoMotivo = String(b.motivo || '').trim().slice(0, 200); r.mod = ts;
+    await redis([['HSET', VAL, r.id, JSON.stringify(r)]]);
+    return enviar(res, 200, { valor: r });
+  }
+  return enviar(res, 400, { error: 'Operación desconocida.' });
+}
+
 module.exports = async function handler(req, res) {
   try {
     const q = new URL(req.url, 'http://local').searchParams;
     const lista = !!(URL_R && TOK_R && CLAVES.admin);
-    if (q.has('ping')) return enviar(res, 200, { nube: lista, playa: !!CLAVES.playa });
+    if (q.has('ping')) return enviar(res, 200, { nube: lista, playa: !!CLAVES.playa, valores: true });
     if (!lista) return enviar(res, 503, { error: 'La nube no está configurada: falta conectar la base Upstash Redis o cargar CLAVE_ADMIN en Vercel.' });
 
     const ip = String(req.headers['x-forwarded-for'] || req.headers['x-real-ip'] || '').split(',')[0].trim() || 'sin-ip';
     let clave = ''; try { clave = req.headers['x-clave'] ? decodeURIComponent(String(req.headers['x-clave'])) : ''; } catch (e) { clave = ''; }
+    if (String(req.headers['x-usuario'] || '').toLowerCase() === 'valores') return manejarValores(req, res, q, q.get('op') || ''); // sin contraseña
     const usuario = String(req.headers['x-usuario'] || '').toLowerCase() === 'playa' ? 'playa' : 'admin';
     // sin contraseña no se toca la base (así nadie de afuera gasta el cupo gratis)
     if (!clave) return enviar(res, 401, { error: 'Usuario o contraseña incorrectos.' });
@@ -139,6 +214,7 @@ module.exports = async function handler(req, res) {
         if (!pub) { const [d] = await redis([['GET', K.datos]]); pub = publicoPagos(d ? JSON.parse(d) : null); await redis([['SET', K.pub, JSON.stringify(pub)]]); }
         return enviar(res, 200, { rol, hoy: tf.f, turno: tf.turno, empresa: emp.empresa, empleados: emp.empleados, tot: {}, dia: {}, cargas: [], paquetes, acum, caja, pagos: pub.entregas, recibi: hashObj(r[7]) });
       }
+      if (op === 'valores') return manejarValores(req, res, q, op);
       if (op === 'firmas') { const en = String(q.get('en') || ''); if (!esId(en)) return enviar(res, 400, { error: 'Datos inválidos.' }); const [h] = await redis([['HGETALL', firmaK(en)]]); return enviar(res, 200, { firmas: hashObj(h) }); }
       if (op === 'respaldos') {
         const [h] = await redis([['HGETALL', K.respIdx]]); const idx = hashObj(h), ks = Object.keys(idx).sort().reverse();
@@ -281,6 +357,14 @@ module.exports = async function handler(req, res) {
       const mueve = accion === 'anular' ? -Object.keys(act).reduce((a, p) => a + act[p], 0) : (obs.cambios || []).reduce((a, x) => a + x.c - x.antes, 0);
       const r = await redis([['RPUSH', K.pq, JSON.stringify(obs)]].concat(mueve ? [['HINCRBY', K.pqdia, paq.f, mueve]] : []));
       return enviar(res, 200, { obs, npq: r[0] });
+    }
+
+    /* ---------- pasar a la nube las rendiciones de VALORES que estaban guardadas en la PC del administrador */
+    if (op === 'valimportar') {
+      const lst = Array.isArray(b.valores) ? b.valores : [], cmds = [];
+      for (const v of lst) { const l = limpiarV(v); if (l.error) continue; cmds.push(['HSETNX', VAL, v.id, JSON.stringify(Object.assign({ id: v.id, creado: v.creado || ahoraAR(), quien: v.quien || 'Administrador', ed: v.ed || 0, hist: Array.isArray(v.hist) ? v.hist : [] }, l.r, v.mod ? { mod: v.mod } : {}, v.borrado ? { borrado: v.borrado, borradoPor: v.borradoPor || '', borradoMotivo: v.borradoMotivo || '' } : {}))]); }
+      if (cmds.length) await redis(cmds);
+      return enviar(res, 200, { n: cmds.length });
     }
 
     /* ---------- pasar a la nube las propinas que ya había (solo con la nube vacía) */
