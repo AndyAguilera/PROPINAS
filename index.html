@@ -131,6 +131,7 @@
   body.lectura #bC, body.lectura #bE, body.lectura [data-ini], body.lectura [data-edit], body.lectura [data-anu], body.lectura #drEd { display: none !important; }
   body.bloq .app { visibility: hidden; }
   body.modo-playa .side { display: none !important; } body.modo-playa .app { grid-template-columns: 1fr; } body.modo-playa .main { max-width: 1100px; margin: 0 auto; width: 100%; }
+  body.modo-valores .main { max-width: 1320px; }
   .usuarios { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   .usuarios button { border: 2px solid var(--line); background: #fff; border-radius: 14px; padding: 12px 8px; cursor: pointer; font-size: 22px; display: flex; flex-direction: column; align-items: center; gap: 2px; transition: all .2s var(--ease); font-family: inherit; }
   .usuarios button b { font-size: 14px; letter-spacing: .5px; } .usuarios button span { font-size: 12px; color: var(--tx3); }
@@ -364,10 +365,10 @@ function leerIDB() { return conTiempo(leerIDB0(), 5000, null, 'lectura del naveg
 function leerIDB0() { return new Promise(function (res) { if (!IDB) return res(null); try { var q = IDB.transaction('estado').objectStore('estado').get('D'); q.onsuccess = function () { res(q.result || null); }; q.onerror = function () { res(null); }; } catch (e) { res(null); } }); }
 function escribirIDB(txt) { return new Promise(function (res) { if (!IDB) return res(false); try { var tx = IDB.transaction('estado', 'readwrite'); tx.objectStore('estado').put(txt, 'D'); tx.oncomplete = function () { res(true); }; tx.onerror = function () { res(false); }; } catch (e) { res(false); } }); }
 var tG = null;
-function guardar() { if (esPlaya()) return; REV++; D.meta.cambio = ahora(); clearTimeout(tG); tG = setTimeout(guardarAhora, 150); }
+function guardar() { if (esPlaya() || esValores()) return; REV++; D.meta.cambio = ahora(); clearTimeout(tG); tG = setTimeout(guardarAhora, 150); }
 function guardarAhora(sinNube) {
   clearTimeout(tG); tG = null;
-  if (esPlaya()) return Promise.resolve(true);
+  if (esPlaya() || esValores()) return Promise.resolve(true);
   var txt = JSON.stringify(D), ok1 = false;
   try { localStorage.setItem(LS, txt); ok1 = true; } catch (e) { ok1 = false; }
   return escribirIDB(txt).then(function (ok2) {
@@ -599,11 +600,13 @@ function nubeLS() { try { return JSON.parse(localStorage.getItem(KN) || '{}'); }
 function nubeLSset(o) { try { localStorage.setItem(KN, JSON.stringify(Object.assign(nubeLS(), o))); } catch (e) { /* sin almacenamiento */ } }
 function soloLectura() { return false; }
 function esPlaya() { return NUBE.rol === 'playa'; }
+function esValores() { return NUBE.rol === 'valores'; }
+var VL = null; // datos del usuario VALORES (las rendiciones vienen del servidor)
 function enNube() { return NUBE.rol === 'admin' || NUBE.rol === 'playa'; }
 var RECIBI = {}; // "recibí mi sobre": 'idPago|idEmpleado' -> fecha y hora
 function api(metodo, q, cuerpo, cred) {
   var h = { 'content-type': 'application/json' }, u = cred ? cred.u : NUBE.usuario, c = cred ? cred.c : NUBE.clave;
-  if (c) { h['x-clave'] = encodeURIComponent(c); h['x-usuario'] = u || ''; }
+  if (c) { h['x-clave'] = encodeURIComponent(c); h['x-usuario'] = u || ''; } else if (u === 'valores') h['x-usuario'] = 'valores';
   var ctl = window.AbortController ? new AbortController() : null, tt = ctl ? setTimeout(function () { ctl.abort(); }, 30000) : 0;
   return fetch('api/datos' + (q ? '?' + q : ''), { method: metodo, headers: h, body: cuerpo ? JSON.stringify(cuerpo) : undefined, cache: 'no-store', signal: ctl ? ctl.signal : undefined })
     .catch(function (e) { clearTimeout(tt); throw e && e.name === 'AbortError' ? new Error('La nube no respondió a tiempo (failed fetch). Revisá internet y probá de nuevo.') : e; })
@@ -614,7 +617,8 @@ function nubeIniciar() {
   var L = nubeLS();
   return api('GET', 'ping=1').then(function (j) {
     if (j._st !== 200 || !j.nube) { NUBE.estado = 'nodisp'; return; }
-    NUBE.playa = !!j.playa; NUBE.estado = 'login';
+    NUBE.playa = !!j.playa; NUBE.valores = !!j.valores; NUBE.estado = 'login';
+    if (L.rol === 'valores' && j.valores) return nubeEntrar('valores', '', true, true).catch(function (e) { return pedirClave(e.message, 'valores'); });
     return L.clave ? nubeEntrar(L.usuario, L.clave, true, !!L.recordar).catch(function (e) { return pedirClave(e.message, L.usuario); }) : pedirClave('', L.usuario);
   }, function () {
     if (L.clave && L.rol === 'admin') { NUBE.usuario = 'admin'; NUBE.clave = L.clave; NUBE.rol = 'admin'; NUBE.rev = L.rev || 0; NUBE.estado = 'offline'; NUBE.error = 'Sin conexión'; reintentarNube(); }
@@ -622,6 +626,12 @@ function nubeIniciar() {
   });
 }
 function nubeEntrar(usuario, clave, auto, recordar) {
+  if (usuario === 'valores') return api('GET', 'op=valores', null, { u: 'valores', c: '' }).then(function (j) {
+    if (j._st !== 200) throw new Error(j.error || 'No se pudo conectar con la nube (error ' + j._st + ').');
+    NUBE.usuario = 'valores'; NUBE.clave = ''; NUBE.rol = 'valores'; NUBE.estado = 'ok'; NUBE.error = ''; NUBE.ultimo = ahora(); VL = j;
+    nubeLSset({ usuario: 'valores', clave: '', recordar: true, rol: 'valores' });
+    document.body.classList.add('modo-playa', 'modo-valores'); iniciarSondeo();
+  });
   return api('GET', usuario === 'playa' ? '' : 'desde=0', null, { u: usuario, c: clave }).then(function (j) {
     if (j._st === 429) throw new Error(j.error || 'Demasiados intentos fallidos. Probá de nuevo en 15 minutos.');
     if (j._st === 401) { if (auto) nubeLSset({ clave: '' }); throw new Error(j.error || 'Usuario o contraseña incorrectos.'); }
@@ -637,26 +647,28 @@ function nubeEntrar(usuario, clave, auto, recordar) {
 /** Pantalla de ingreso: usuario (Administrador o Playa) y contraseña. */
 function pedirClave(msg, usuario) {
   return new Promise(function (resolve) {
-    var u = usuario === 'playa' ? 'playa' : 'admin';
+    var u = usuario === 'playa' ? 'playa' : usuario === 'valores' && NUBE.valores ? 'valores' : 'admin';
     var ov = document.createElement('div'); ov.className = 'ov login';
     ov.innerHTML = '<div class="modal" style="max-width:430px"><div class="mbd" style="text-align:center;padding:30px 28px 10px"><div class="lgbig">BC</div><h3 style="margin:14px 0 4px">Propinas · ' + esc(D.config.empresa.nombre) + '</h3><p class="small muted" style="margin:0 0 18px">Elegí tu usuario e ingresá la contraseña</p>' +
       '<div class="usuarios"><button data-u="playa">⛽<b>PLAYA</b><span>Armar entrega</span></button><button data-u="admin">🔑<b>ADMINISTRADOR</b><span>Acceso total</span></button></div>' +
+      (NUBE.valores ? '<button data-u="valores" class="lgval" style="margin-top:10px;width:100%;display:flex;align-items:center;gap:12px;text-align:left;padding:12px 16px;border:1.5px solid var(--line);border-radius:14px;background:#fff;cursor:pointer"><span style="font-size:24px">🧮</span><span><b>VALORES</b><br><span class="small muted">Conteo de billetes · Playa y Full · sin contraseña</span></span></button>' : '') +
       '<input id="lgC" type="password" autocomplete="current-password" placeholder="Contraseña" style="width:100%;height:48px;border:1.5px solid var(--line);border-radius:12px;padding:0 14px;font-size:16px;text-align:center;margin-top:14px">' +
       '<label class="check" style="justify-content:center;margin-top:12px"><input type="checkbox" id="lgR"> <span id="lgRt">Recordar en este dispositivo</span></label><div id="lgE" class="small" style="color:var(--err);min-height:20px;margin-top:8px">' + esc(msg || '') + '</div></div>' +
       '<div class="mf" style="justify-content:center;padding-bottom:24px"><button class="btn pri lg" id="lgB" style="min-width:200px">Entrar</button></div></div>';
     document.body.appendChild(ov);
     var inp = $('#lgC', ov), b = $('#lgB', ov);
     function marcar() {
-      $$('[data-u]', ov).forEach(function (x) { x.classList.toggle('on', x.dataset.u === u); });
+      $$('[data-u]', ov).forEach(function (x) { x.classList.toggle('on', x.dataset.u === u); }); var lv = $('.lgval', ov); if (lv) { lv.style.borderColor = u === 'valores' ? 'var(--pri)' : 'var(--line)'; lv.style.background = u === 'valores' ? 'var(--pribg)' : '#fff'; }
+      inp.style.display = u === 'valores' ? 'none' : ''; $('#lgR', ov).parentNode.style.display = u === 'valores' ? 'none' : '';
       // PLAYA: se recuerda (PC compartida de la playa). ADMINISTRADOR: solo si lo marcás, y nunca en la PC de la playa.
       $('#lgR', ov).checked = u === 'playa'; $('#lgRt', ov).textContent = u === 'playa' ? 'Recordar en este dispositivo' : 'Recordar (solo si esta PC es tuya)';
     }
     $$('[data-u]', ov).forEach(function (x) { x.onclick = function () { u = x.dataset.u; marcar(); inp.focus(); }; }); marcar();
     setTimeout(function () { inp.focus(); }, 60);
     function entrar() {
-      var c = inp.value.trim(); if (!c) { $('#lgE', ov).textContent = 'Escribí la contraseña.'; return; }
+      var c = inp.value.trim(); if (!c && u !== 'valores') { $('#lgE', ov).textContent = 'Escribí la contraseña.'; return; }
       b.disabled = true; b.textContent = 'Entrando…'; $('#lgE', ov).textContent = '';
-      nubeEntrar(u, c, false, $('#lgR', ov).checked).then(function () { cerrarCapa(ov); resolve(); menu(); pie(); ir(esPlaya() ? 'playa' : ACT); },
+      nubeEntrar(u, u === 'valores' ? '' : c, false, $('#lgR', ov).checked).then(function () { cerrarCapa(ov); resolve(); menu(); pie(); ir(esPlaya() ? 'playa' : esValores() ? 'valores' : ACT); },
         function (e) { b.disabled = false; b.textContent = 'Entrar'; $('#lgE', ov).textContent = e.message; inp.select(); });
     }
     b.onclick = entrar; inp.onkeydown = function (ev) { if (ev.key === 'Enter') entrar(); };
@@ -680,7 +692,11 @@ function sincronizarNube(j) {
   else if (L.rev !== undefined && !L.pend) { aplicarDoc(remoto, j.rev); paso = null; }
   else if ((remoto.meta.cambio || '') === (D.meta.cambio || '')) { NUBE.rev = j.rev; nubeLSset({ rev: j.rev, pend: 0 }); paso = null; }
   else paso = elegirVersion(remoto, j.rev);
-  return Promise.resolve(paso).then(function () { return sincronizarEventos(j, viejas); }).then(function () { if (!j.emp) return subirNube(); });
+  return Promise.resolve(paso).then(function () { return sincronizarEventos(j, viejas); }).then(function () { if (!j.emp) return subirNube(); }).then(pasarValoresALaNube);
+}
+function pasarValoresALaNube() {
+  if (!(D.valores || []).length) return;
+  return api('POST', 'op=valimportar', { valores: D.valores }).then(function (r) { if (r._st === 200) { D.valores = []; guardar(); if (r.n) toast('Se pasaron ' + r.n + ' rendiciones de Valores al usuario VALORES.', 'ok'); } }, function () { /* se reintenta la próxima vez */ });
 }
 function unir(a, b) { var ids = {}, out = []; a.concat(b).forEach(function (e) { if (e && !ids[e.id]) { ids[e.id] = 1; out.push(e); } }); return out; }
 function sincronizarEventos(j, viejas) {
@@ -772,11 +788,12 @@ window.addEventListener('online', function () { if (NUBE.rol === 'admin' && nube
 /** Revisa cambios en la nube: el administrador ve al momento lo que carga PLAYA. */
 var tS = null, sondeoListo = false;
 function iniciarSondeo() {
-  clearInterval(tS); if (!esPlaya()) tS = setInterval(revisarNube, 120000); // cuida el cupo gratis de la base: PLAYA se actualiza al volver a la pestaña o con el botón
+  clearInterval(tS); if (!esPlaya() && !esValores()) tS = setInterval(revisarNube, 120000); // cuida el cupo gratis de la base: PLAYA se actualiza al volver a la pestaña o con el botón
   if (!sondeoListo) { sondeoListo = true; document.addEventListener('visibilitychange', function () { if (!document.hidden) revisarNube(); }); }
 }
 function revisarNube() {
   if (document.hidden || subiendo || !NUBE.rol) return;
+  if (esValores()) { refrescarValores(true); return; }
   if (esPlaya()) { if (!document.querySelector('.ov') && !(document.activeElement && document.activeElement.matches && document.activeElement.matches('[data-v]'))) refrescarPlaya(); return; }
   api('GET', 'meta=1').then(function (m) {
     if (m._st !== 200) { if (m._st === 401) { NUBE.rol = ''; nubeLSset({ clave: '' }); pedirClave('Volvé a ingresar la contraseña.', 'admin'); } return; }
@@ -1148,12 +1165,14 @@ var MENU = [['inicio', 'Inicio'], ['cierre', 'Cierre semanal'], ['paquete', 'Arm
 var ACT = 'inicio', F = {}, sucio = null;
 function menu() {
   var PERM = ['inicio', 'caja', 'reportes', 'historial', 'ajustes'];
-  $('#nav').innerHTML = MENU.filter(function (m) { return !esPlaya() && (!soloLectura() || (m && PERM.indexOf(m[0]) >= 0)); }).map(function (m) { return m ? '<a data-p="' + m[0] + '" class="' + (ACT === m[0] ? 'on' : '') + '">' + ico(m[0]) + m[1] + '</a>' : '<div class="sep"></div>'; }).join('');
+  $('#nav').innerHTML = MENU.filter(function (m) { return !esPlaya() && !esValores() && !(m && m[0] === 'valores' && enNube()) && (!soloLectura() || (m && PERM.indexOf(m[0]) >= 0)); }).map(function (m) { return m ? '<a data-p="' + m[0] + '" class="' + (ACT === m[0] ? 'on' : '') + '">' + ico(m[0]) + m[1] + '</a>' : '<div class="sep"></div>'; }).join('');
   $$('#nav a').forEach(function (a) { a.onclick = function () { ir(a.dataset.p); }; });
   $('#lgNombre').textContent = D.config.empresa.nombre;
 }
 function ir(p) {
   if (sucio && sucio()) { confirmar('Cambios sin guardar', '<p>Hay importes que todavía no guardaste. ¿Salir igual?</p>', 'Salir sin guardar', 'dan s').then(function (ok) { if (ok) { sucio = null; ir(p); } }); return; }
+  if (esValores()) p = 'valores'; // VALORES: solo el conteo de billetes
+  else if (NUBE.rol === 'admin' && p === 'valores') p = 'inicio'; // Valores lo usan los chicos con su usuario
   if (esPlaya() && ['paquete', 'cadauno', 'recibi'].indexOf(p) < 0) p = 'paquete'; // PLAYA: arma paquetes, ve lo de cada uno y firma que recibió
   if (p === 'cargar') p = 'paquete'; // ya no hay carga a mano: las propinas entran solo por los paquetes
   else if (p === 'playa') p = 'inicio';
@@ -2345,8 +2364,9 @@ function piezasV(r) { return DEN_V.reduce(function (a, b) { return a + ((r.cant 
 function totalV(r) { return efectivoV(r) + (r.tr || 0) + (r.ga || 0); }
 function hayV(r) { return piezasV(r) > 0 || (r.tr || 0) > 0 || (r.ga || 0) > 0; }
 function ordenV(a, b) { return a.fecha !== b.fecha ? (a.fecha < b.fecha ? 1 : -1) : ORD_TV[a.turno] !== ORD_TV[b.turno] ? ORD_TV[b.turno] - ORD_TV[a.turno] : (a.creado < b.creado ? 1 : -1); }
-function rendicionesV(s, conBorradas) { return (D.valores || []).filter(function (r) { return r.sector === s && (conBorradas || !r.borrado); }).sort(ordenV); }
-function estacionV() { return (D.config && D.config.estacionValores) || 'YPF Alberti'; }
+function listaV() { return esValores() ? ((VL && VL.valores) || []) : (D.valores || []); }
+function rendicionesV(s, conBorradas) { return listaV().filter(function (r) { return r.sector === s && (conBorradas || !r.borrado); }).sort(ordenV); }
+function estacionV() { return esValores() ? ((VL && VL.estacion) || 'YPF Alberti') : ((D.config && D.config.estacionValores) || 'YPF Alberti'); }
 var KVB = 'propinasBeraza.valores.borrador.', KVP = 'propinasBeraza.valores.papel';
 function vacioV(s) { var t = turnoValores(); return { id: null, sector: s, cant: {}, turno: t.turno, fecha: t.fecha, auto: true, resp: '', tr: 0, ga: 0, det: '', estacion: estacionV(), sucio: false }; }
 function borradorV(s) { try { var b = JSON.parse(localStorage.getItem(KVB + s) || 'null'); if (b && b.sector === s) return b; } catch (e) { /* nada */ } return vacioV(s); }
@@ -2358,7 +2378,7 @@ function pValores() {
   var act = F0.act && F0.act.sector === s ? F0.act : (F0.act = borradorV(s));
   if (act.auto && !act.id && !hayV(act)) { var tv = turnoValores(); act.turno = tv.turno; act.fecha = tv.fecha; }
   var lst = rendicionesV(s), ult = lst.filter(function (r) { return r.id !== act.id; })[0];
-  cab('💵 Valores', 'Conteo de billetes de cada turno · aparte de las propinas', '<label class="small muted" style="display:flex;align-items:center;gap:6px">Papel <select id="vPap" style="height:36px;border:1.5px solid var(--line);border-radius:9px;padding:0 8px">' + opts([['t80', 'Ticket 80 mm'], ['t58', 'Ticket 58 mm'], ['a4', 'Hoja A4']], papelV()) + '</select></label>');
+  cab('🧮 Valores', 'Conteo de billetes de cada turno · Playa y Full', '<label class="small muted" style="display:flex;align-items:center;gap:6px">Papel <select id="vPap" style="height:36px;border:1.5px solid var(--line);border-radius:9px;padding:0 8px">' + opts([['t80', 'Ticket 80 mm'], ['t58', 'Ticket 58 mm'], ['a4', 'Hoja A4']], papelV()) + '</select></label>' + (esValores() ? '<button class="btn" id="vAct">↻ Actualizar</button><button class="btn" id="vSal">Salir</button>' : ''));
   var h = '<div class="tabs">' + [['PLAYA', '⛽ Valores Playa'], ['FULL', '🏪 Valores Full']].map(function (t) { return '<a data-vs="' + t[0] + '" class="' + (s === t[0] ? 'on' : '') + '">' + t[1] + '</a>'; }).join('') + '</div>';
   // última rendición del sector, como referencia
   h += '<div class="card" style="margin-bottom:16px"><div class="hd"><h3>Última rendición de ' + SECT_V[s] + '</h3>' + (ult ? '<span class="r"><button class="btn sm" data-vver="' + esc(ult.id) + '">Ver</button><button class="btn sm" data-vimp="' + esc(ult.id) + '">🖨️ Imprimir</button></span>' : '') + '</div><div class="bd">' +
@@ -2385,13 +2405,13 @@ function pValores() {
     '<div id="vMsg" class="small" style="min-height:20px;margin-top:8px;font-weight:600"></div></div></div>';
   // historial
   var hist = rendicionesV(s, F0.borr).filter(function (r) { return (!F0.fF || r.fecha === F0.fF) && (!F0.fT || r.turno === F0.fT) && (!F0.fR || String(r.resp || '').toLowerCase().indexOf(F0.fR.toLowerCase()) >= 0); });
-  h += '<div class="card mt"><div class="hd"><h3>Rendiciones de ' + SECT_V[s] + '</h3><span class="r"><button class="btn sm" id="vCsv">Exportar a Excel</button></span></div>' +
+  h += '<div class="card mt"><div class="hd"><h3>Rendiciones de ' + SECT_V[s] + '</h3><span class="r">' + (esValores() && VL && !VL.todo && VL.total > VL.valores.length ? '<button class="btn sm ghost" id="vViejas">Traer también las de hace más de 200 días</button>' : '') + '<button class="btn sm" id="vCsv">Exportar a Excel</button></span></div>' +
     '<div class="bd" style="padding-bottom:0"><div class="bar" style="margin-bottom:10px"><div class="f"><label>Fecha</label><input type="date" id="vfF" value="' + esc(F0.fF) + '"></div><div class="f"><label>Turno</label><select id="vfT" style="height:44px;border:1.5px solid var(--line);border-radius:11px;padding:0 10px">' + opts([['', 'Todos'], ['M', 'Mañana'], ['T', 'Tarde'], ['N', 'Noche']], F0.fT) + '</select></div><div class="f grow"><label>Responsable</label><input id="vfR" value="' + esc(F0.fR) + '" placeholder="Buscar responsable"></div><label class="check"><input type="checkbox" id="vfB"' + (F0.borr ? ' checked' : '') + '> Ver borradas</label>' + (F0.fF || F0.fT || F0.fR ? '<button class="btn sm ghost" id="vfX">Limpiar filtros</button>' : '') + '</div></div>' +
-    '<div class="bd p0 tw maxh"><table class="t"><thead><tr><th>Fecha</th><th>Turno</th><th>Responsable</th><th>Guardado</th><th class="num">Efectivo</th><th class="num">Transf.</th><th class="num">Gastos</th><th class="num">Total</th><th></th></tr></thead><tbody>' +
+    '<div class="bd p0 tw maxh" style="overflow-x:auto"><table class="t"><thead><tr><th>Fecha</th><th>Turno</th><th>Responsable</th><th>Guardado</th><th class="num">Efectivo</th><th class="num">Transf.</th><th class="num">Gastos</th><th class="num">Total</th><th></th></tr></thead><tbody>' +
     (hist.length ? hist.slice(0, 300).map(function (r) {
-      return '<tr' + (r.id === act.id ? ' style="background:#fff7e6"' : r.borrado ? ' style="opacity:.5"' : '') + '><td><b>' + dmy(r.fecha) + '</b></td><td>' + TURNOS_V[r.turno][0] + '</td><td>' + esc(r.resp || '—') + '</td><td class="small">' + dmy(r.creado) + ' ' + String(r.creado).slice(11, 16) + (r.ed ? '<div class="tiny muted">Editada ' + r.ed + (r.ed === 1 ? ' vez' : ' veces') + ' · última ' + dmy(r.mod).slice(0, 5) + ' ' + String(r.mod).slice(11, 16) + '</div>' : '') + (r.borrado ? '<div class="tiny" style="color:var(--err)">Borrada ' + dmy(r.borrado) + '</div>' : '') + '</td>' +
+      return '<tr' + (r.id === act.id ? ' style="background:#fff7e6"' : r.borrado ? ' style="opacity:.5"' : '') + '><td><b>' + dmy(r.fecha) + '</b></td><td>' + TURNOS_V[r.turno][0] + '</td><td>' + esc(r.resp || '—') + '</td><td class="small" style="white-space:nowrap">' + dmy(r.creado).slice(0, 5) + ' ' + String(r.creado).slice(11, 16) + (r.ed ? '<div class="tiny muted">Editada ' + r.ed + (r.ed === 1 ? ' vez' : ' veces') + ' · ' + dmy(r.mod).slice(0, 5) + ' ' + String(r.mod).slice(11, 16) + '</div>' : '') + (r.borrado ? '<div class="tiny" style="color:var(--err)">Borrada ' + dmy(r.borrado) + '</div>' : '') + '</td>' +
         '<td class="num">' + $m(efectivoV(r)) + '</td><td class="num">' + $m(r.tr || 0) + '</td><td class="num">' + $m(r.ga || 0) + '</td><td class="num b">' + $m(totalV(r)) + '</td>' +
-        '<td style="white-space:nowrap;text-align:right"><button class="btn sm" data-vver="' + esc(r.id) + '">Ver</button>' + (r.borrado ? '' : ' <button class="btn sm" data-ved="' + esc(r.id) + '">Editar</button> <button class="btn sm" data-vimp="' + esc(r.id) + '">🖨️</button> <button class="btn sm dan" data-vbo="' + esc(r.id) + '">Borrar</button>') + '</td></tr>';
+        '<td style="white-space:nowrap;text-align:right"><button class="btn sm" data-vver="' + esc(r.id) + '">Ver</button>' + (r.borrado ? '' : ' <button class="btn sm" data-ved="' + esc(r.id) + '" title="Editar">✏️ Editar</button> <button class="btn sm" data-vimp="' + esc(r.id) + '" title="Imprimir">🖨️</button> <button class="btn sm dan" data-vbo="' + esc(r.id) + '" title="Borrar">🗑️</button>') + '</td></tr>';
     }).join('') : '<tr><td colspan="9"><div class="empty"><div class="ic">💵</div><b>' + (F0.fF || F0.fT || F0.fR ? 'No hay rendiciones con esos filtros' : 'Todavía no hay rendiciones de ' + SECT_V[s]) + '</b></div></td></tr>') +
     '</tbody>' + (hist.length > 1 ? '<tfoot><tr><td colspan="4">' + hist.length + ' rendiciones</td><td class="num">' + $m(hist.reduce(function (a, r) { return a + efectivoV(r); }, 0)) + '</td><td class="num">' + $m(hist.reduce(function (a, r) { return a + (r.tr || 0); }, 0)) + '</td><td class="num">' + $m(hist.reduce(function (a, r) { return a + (r.ga || 0); }, 0)) + '</td><td class="num">' + $m(hist.reduce(function (a, r) { return a + totalV(r); }, 0)) + '</td><td></td></tr></tfoot>' : '') + '</table></div></div>';
   $('#view').innerHTML = h;
@@ -2429,18 +2449,21 @@ function pValores() {
     if (act.trMal || act.gaMal) { msg('Hay un importe de transferencias o gastos mal escrito. Ejemplos válidos: 1500, 1.500 o 1.500,50.', true); return; }
     if (!hayV(act)) { msg('Cargá al menos un importe antes de guardar.', true); return; }
     if (!act.fecha || !TURNOS_V[act.turno]) { msg('Elegí la fecha y el turno.', true); return; }
-    var dup = (D.valores || []).filter(function (r) { return !r.borrado && r.sector === s && r.fecha === act.fecha && r.turno === act.turno && r.id !== act.id; })[0];
+    var dup = listaV().filter(function (r) { return !r.borrado && r.sector === s && r.fecha === act.fecha && r.turno === act.turno && r.id !== act.id; })[0];
     var hacer = function () {
-      var r = registrarRendicionV(act); F0.act = Object.assign({}, act, { id: r.id, sucio: false, auto: false, trMal: false, gaMal: false }); grabarBorradorV(F0.act);
-      refrescar(); msg(r._nuevo ? 'Rendición guardada.' : 'Cambios guardados (quedó registrada la modificación).');
-      if (imprimirDespues) imprimirValores(r);
+      $('#vGua').disabled = $('#vImp').disabled = true;
+      guardarRendicionV(act).then(function (r) {
+        F0.act = Object.assign({}, act, { id: r.id, base: r.mod || r.creado, sucio: false, auto: false, trMal: false, gaMal: false }); grabarBorradorV(F0.act);
+        refrescar(); msg(r._nuevo ? 'Rendición guardada.' : r._sinCambios ? 'No había cambios para guardar.' : 'Cambios guardados (quedó registrada la modificación).');
+        if (imprimirDespues) imprimirValores(r);
+      }, function (e) { if ($('#vGua')) $('#vGua').disabled = $('#vImp').disabled = false; msg(e.message, true); toast(e.message, 'err'); });
     };
     if (dup) confirmar('Ya hay una rendición de ese turno', '<p>Ya está guardada la rendición de <b>' + SECT_V[s] + '</b> del <b>' + dmy(dup.fecha) + '</b>, turno <b>' + TURNOS_V[dup.turno][0] + '</b> (' + esc(dup.resp || 'sin responsable') + ', ' + $m(totalV(dup)) + ').</p><p>¿Guardar otra rendición para el mismo turno? Si querías corregir esa, cancelá y tocá <b>Editar</b> en la lista.</p>', 'Guardar otra').then(function (ok) { if (ok) hacer(); });
     else hacer();
   }
   $('#vGua').onclick = function () { guardarV(false); };
   $('#vImp').onclick = function () { guardarV(true); };
-  var buscar = function (id) { return (D.valores || []).find(function (r) { return r.id === id; }); };
+  var buscar = function (id) { return listaV().find(function (r) { return r.id === id; }); };
   $$('[data-vver]').forEach(function (b) { b.onclick = function () { verRendicionV(buscar(b.dataset.vver)); }; });
   $$('[data-vimp]').forEach(function (b) { b.onclick = function () { imprimirValores(buscar(b.dataset.vimp)); }; });
   $$('[data-ved]').forEach(function (b) { b.onclick = function () { editarRendicionV(buscar(b.dataset.ved)); }; });
@@ -2450,6 +2473,9 @@ function pValores() {
   $('#vfR').onchange = function () { F0.fR = this.value.trim(); refrescar(); };
   $('#vfB').onchange = function () { F0.borr = this.checked; refrescar(); };
   if ($('#vfX')) $('#vfX').onclick = function () { F0.fF = F0.fT = F0.fR = ''; refrescar(); };
+  if ($('#vViejas')) $('#vViejas').onclick = function () { VL.todo = true; refrescarValores(); };
+  if ($('#vAct')) $('#vAct').onclick = function () { refrescarValores().then(function (okk) { if (okk) toast('Actualizado.', 'ok'); }); };
+  if ($('#vSal')) $('#vSal').onclick = function () { confirmar('Salir', '<p>Se cierra el usuario VALORES en esta computadora. Lo guardado queda en la nube.</p>', 'Salir').then(function (ok) { if (ok) nubeSalir(); }); };
   $('#vCsv').onclick = function () {
     csv('valores_' + s.toLowerCase() + '_' + hoy() + '.csv', [['Sector', 'Estación', 'Fecha', 'Turno', 'Responsable'].concat(DEN_V.map(function (b) { return 'Billetes $' + miles(b * 100); })).concat(['Total efectivo', 'Transferencias', 'Gastos', 'Detalle gastos', 'TOTAL GENERAL', 'Guardado', 'Ediciones', 'Estado'])]
       .concat(hist.map(function (r) { return [SECT_V[r.sector], r.estacion || '', dmy(r.fecha), TURNOS_V[r.turno][0], r.resp || ''].concat(DEN_V.map(function (b) { return (r.cant || {})[b] || 0; })).concat([csvNum(efectivoV(r)), csvNum(r.tr || 0), csvNum(r.ga || 0), r.det || '', csvNum(totalV(r)), dmy(r.creado) + ' ' + String(r.creado).slice(11, 16), r.ed || 0, r.borrado ? 'Borrada' : 'Vigente']); })));
@@ -2464,6 +2490,29 @@ function pValores() {
   if (!act.sucio && !act.id) setTimeout(function () { var c = $('[data-vc="10"]'); if (c && document.activeElement === document.body) c.focus(); }, 60);
 }
 /** Guarda una rendición nueva o los cambios de una existente (queda registrado qué se modificó). */
+/** Guarda: con el usuario VALORES va a la nube (lo ven todas las PCs); sin nube, en esta PC. */
+function guardarRendicionV(a) {
+  if (!esValores()) { try { return Promise.resolve(registrarRendicionV(a)); } catch (e) { return Promise.reject(e); } }
+  var id = a.id || a.idNuevo || (a.idNuevo = uid('V')); grabarBorradorV(a);
+  var b = { id: id, base: a.base || '', sector: a.sector, estacion: String(a.estacion || '').trim() || estacionV(), fecha: a.fecha, turno: a.turno, resp: String(a.resp || '').trim(), cant: a.cant || {}, tr: a.tr || 0, ga: a.ga || 0, det: String(a.det || '').trim() };
+  return api('POST', 'op=valor', b).then(function (j) {
+    if (j._st === 409 && j.valor) { ponerValorV(j.valor); throw new Error(j.error); }
+    if (j._st !== 200 || !j.valor) throw new Error(j.error || 'No se pudo guardar (error ' + j._st + ').');
+    ponerValorV(j.valor); if (j.valor.estacion) VL.estacion = j.valor.estacion; delete a.idNuevo;
+    return Object.assign({}, j.valor, { _nuevo: !!j.nuevo, _sinCambios: !!j.sinCambios });
+  }, function (e) { throw errorRed(e); });
+}
+function ponerValorV(r) { VL = VL || { valores: [] }; var i = VL.valores.findIndex(function (x) { return x.id === r.id; }); if (i >= 0) VL.valores[i] = r; else VL.valores.push(r); }
+function refrescarValores(silencio) {
+  if (!esValores()) return Promise.resolve(false);
+  return api('GET', 'op=valores' + (VL && VL.todo ? '&todo=1' : '')).then(function (j) {
+    if (j._st !== 200) return false;
+    VL = j; NUBE.ultimo = ahora(); NUBE.estado = 'ok';
+    var escribiendo = document.activeElement && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
+    if (ACT === 'valores' && !document.querySelector('.ov') && !(silencio && escribiendo)) refrescar();
+    return true;
+  }, function () { if (!silencio) toast('Sin conexión. Revisá internet.', 'err'); return false; });
+}
 function registrarRendicionV(a) {
   D.valores = D.valores || [];
   var datos = { sector: a.sector, estacion: String(a.estacion || '').trim() || estacionV(), fecha: a.fecha, turno: a.turno, resp: String(a.resp || '').trim(), cant: {}, tr: a.tr || 0, ga: a.ga || 0, det: String(a.det || '').trim() };
@@ -2501,17 +2550,18 @@ function cambiosV(r, n) {
 }
 function editarRendicionV(r) {
   if (!r) return;
-  var F0 = F.val, act = F0.act, f = function () { F0.s = r.sector; F0.act = { id: r.id, sector: r.sector, cant: Object.assign({}, r.cant), turno: r.turno, fecha: r.fecha, auto: false, resp: r.resp || '', tr: r.tr || 0, ga: r.ga || 0, det: r.det || '', estacion: r.estacion || estacionV(), sucio: false }; grabarBorradorV(F0.act); refrescar(); window.scrollTo({ top: 0 }); setTimeout(function () { var c = $('[data-vc="10"]'); if (c) c.focus(); }, 60); };
+  var F0 = F.val, act = F0.act, f = function () { F0.s = r.sector; F0.act = { id: r.id, base: r.mod || r.creado, sector: r.sector, cant: Object.assign({}, r.cant), turno: r.turno, fecha: r.fecha, auto: false, resp: r.resp || '', tr: r.tr || 0, ga: r.ga || 0, det: r.det || '', estacion: r.estacion || estacionV(), sucio: false }; grabarBorradorV(F0.act); refrescar(); window.scrollTo({ top: 0 }); setTimeout(function () { var c = $('[data-vc="10"]'); if (c) c.focus(); }, 60); };
   if (act && act.sucio && hayV(act) && act.id !== r.id) confirmar('Editar otra rendición', '<p>Hay un conteo cargado sin guardar. Si seguís, se descarta.</p>', 'Descartar y editar', 'dan s').then(function (ok) { if (ok) f(); }); else f();
 }
 function borrarRendicionV(r) {
   if (!r) return;
   modal('Borrar rendición', '<div class="banner warn">🗑️ <div>Se borra la rendición de <b>' + SECT_V[r.sector] + '</b> del <b>' + dmy(r.fecha) + '</b>, turno <b>' + TURNOS_V[r.turno][0] + '</b> (' + esc(r.resp || 'sin responsable') + ', total ' + $m(totalV(r)) + '). Deja de aparecer en la lista; queda anotado en el registro de cambios y se puede ver con <b>Ver borradas</b>.</div></div><div class="f"><label>Motivo (opcional)</label><input id="vbM" placeholder="Ej. Cargada dos veces"></div>',
     [{ t: 'Cancelar' }, { t: 'Borrar', c: 'dan s', fn: function (ov) {
-      var m = $('#vbM', ov).value.trim(); r.borrado = ahora(); r.borradoPor = adminNombre(); r.borradoMotivo = m; r.mod = r.borrado;
+      var m = $('#vbM', ov).value.trim(), fin = function () { if (F.val && F.val.act && F.val.act.id === r.id) { F.val.act = vacioV(r.sector); grabarBorradorV(F.val.act); } toast('Rendición borrada.', 'ok'); refrescar(); };
+      if (esValores()) { api('POST', 'op=valborrar', { id: r.id, motivo: m }).then(function (j) { if (j._st !== 200) { toast(j.error || 'No se pudo borrar.', 'err'); return; } ponerValorV(j.valor); fin(); }, function () { toast('Sin conexión: no se borró.', 'err'); }); return; }
+      r.borrado = ahora(); r.borradoPor = adminNombre(); r.borradoMotivo = m; r.mod = r.borrado;
       bitacora('VALORES', 'Borrada rendición ' + SECT_V[r.sector] + ' · ' + dmy(r.fecha) + ' ' + TURNOS_V[r.turno][0] + ' · total ' + $m(totalV(r)) + (m ? ' · ' + m : ''));
-      guardar(); if (F.val && F.val.act && F.val.act.id === r.id) { F.val.act = vacioV(r.sector); grabarBorradorV(F.val.act); }
-      toast('Rendición borrada.', 'ok'); refrescar();
+      guardar(); fin();
     } }]);
 }
 function verRendicionV(r) {
@@ -2520,7 +2570,7 @@ function verRendicionV(r) {
     (r.borrado ? '<div class="banner err">Borrada el ' + dmy(r.borrado) + ' ' + String(r.borrado).slice(11, 16) + ' por ' + esc(r.borradoPor || '') + (r.borradoMotivo ? ': ' + esc(r.borradoMotivo) : '') + '</div>' : '') +
     '<table class="t"><thead><tr><th>Billete</th><th class="num">Cantidad</th><th class="num">Total</th></tr></thead><tbody>' + DEN_V.filter(function (b) { return (r.cant || {})[b]; }).map(function (b) { return '<tr><td>$ ' + miles(b * 100) + '</td><td class="num">' + r.cant[b] + '</td><td class="num b">' + $m(b * 100 * r.cant[b]) + '</td></tr>'; }).join('') +
     '<tr class="tot"><td>Total efectivo</td><td class="num">' + piezasV(r) + '</td><td class="num">' + $m(efectivoV(r)) + '</td></tr><tr><td>+ Transferencias</td><td></td><td class="num">' + $m(r.tr || 0) + '</td></tr><tr><td>+ Gastos' + (r.det ? '<div class="tiny muted">' + esc(r.det) + '</div>' : '') + '</td><td></td><td class="num">' + $m(r.ga || 0) + '</td></tr><tr class="tot"><td><b>TOTAL GENERAL</b></td><td></td><td class="num" style="font-size:18px"><b>' + $m(totalV(r)) + '</b></td></tr></tbody></table>' +
-    '<h4 style="margin:16px 0 6px">Registro</h4><div class="small">Guardada el ' + dmy(r.creado) + ' ' + String(r.creado).slice(11, 16) + (r.quien ? ' por ' + esc(r.quien) : '') + '</div>' +
+    '<h4 style="margin:16px 0 6px">Registro</h4><div class="small">' + (r.resp ? 'Contó: <b>' + esc(r.resp) + '</b> · ' : '') + 'Guardada el ' + dmy(r.creado) + ' ' + String(r.creado).slice(11, 16) + (r.quien ? ' por ' + esc(r.quien) : '') + '</div>' +
     ((r.hist || []).length ? (r.hist || []).slice().reverse().map(function (x) { return '<div class="small" style="padding:6px 0;border-top:1px solid var(--line2)"><b>Modificada ' + dmy(x.ts) + ' ' + String(x.ts).slice(11, 16) + '</b> · ' + esc(x.quien || '') + '<div class="tiny muted">' + x.cambios.map(esc).join(' · ') + '</div></div>'; }).join('') : '<div class="tiny muted">Sin modificaciones.</div>');
   modal('Rendición ' + SECT_V[r.sector] + ' · ' + dmy(r.fecha) + ' · ' + TURNOS_V[r.turno][0], html, [{ t: 'Cerrar' }].concat(r.borrado ? [] : [{ t: 'Editar', fn: function () { setTimeout(function () { if (ACT !== 'valores') ir('valores'); editarRendicionV(r); }, 250); } }, { t: '🖨️ Imprimir', c: 'pri', fn: function () { imprimirValores(r); return false; } }]), 'lg');
 }
@@ -3082,7 +3132,7 @@ $('#fileRestore').onchange = function () {
 var PANT = { valores: pValores, cierre: pCierre, turnos: pTurnos, cadauno: pCadaUno, recibi: pRecibi, playa: pCargar, paquete: pPaquete, paquetes: pPaquetes, inicio: pInicio, cargar: pCargar, entregar: pEntregar, caja: pCaja, reportes: pReportes, historial: pHistorial, empleados: pEmpleados, ajustes: pAjustes };
 window.addEventListener('beforeunload', function (ev) { if (tG) guardarAhora(); if (sucio && sucio()) { ev.preventDefault(); ev.returnValue = ''; } });
 try { var bc = new BroadcastChannel('propinasBeraza'); bc.onmessage = function (ev) { if (ev.data === 'hola') bc.postMessage('ya'); else if (ev.data === 'ya') toast('El sistema ya está abierto en otra pestaña. Usá una sola para no pisar datos.', 'err'); }; bc.postMessage('hola'); } catch (e) { /* sin BroadcastChannel */ }
-window.__propinas = { get D() { return D; }, calc: calc, cajaDe: cajaDe, resumenSector: resumenSector, pendienteHasta: pendienteHasta, diasTrabajados: diasTrabajados, repartir: repartir, desglose: desglose, textoBilletes: textoBilletes, registrarEntrega: registrarEntrega, anularEntrega: anularEntrega, guardarEmpleado: guardarEmpleado, reporteDiario: reporteDiario, reportePeriodo: reportePeriodo, reporteEntrega: reporteEntrega, reportePaquetes: reportePaquetes, comprobanteEntrega: comprobanteEntrega, guardarRecibo: guardarRecibo, recibio: recibio, fichaEmpleado: fichaEmpleado, pagosVisibles: pagosVisibles, registrarRegalo: registrarRegalo, registrarRendicionV: registrarRendicionV, turnoValores: turnoValores, totalV: totalV, efectivoV: efectivoV, imprimirValores: imprimirValores, ticketValores: ticketValores, armarSobres: armarSobres, ventanaSobres: ventanaSobres, leerCumples: leerCumples, emparejarCumples: emparejarCumples, anularRegalo: anularRegalo, cumplesCerca: cumplesCerca, cumplesSemana: cumplesSemana, diasHastaCumple: diasHastaCumple, saldoCaja: saldoCaja, migrar: migrar, guardarAhora: guardarAhora, ir: ir, filasMovimientos: filasMovimientos, carpeta: function () { return CARP; }, escribirCarpeta: escribirCarpeta, nube: function () { return NUBE; }, subirNube: subirNube, registrarCarga: registrarCarga, registrarPaquete: registrarPaquete, arqueo: arqueo, anularPaquetes: anularPaquetes, csvTexto: csvTexto, unirDocs: unirDocs, turnoYFecha: function () { return turnoYFecha(); }, registrarObsPaquete: registrarObsPaquete, estadoPaq: estadoPaq, totalEfectivo: totalEfectivo, ticketPaquete: ticketPaquete, controlDia: controlDia, paqList: paqList, registrarCorreccion: registrarCorreccion, construirCargas: construirCargas, comprobanteEntrega: comprobanteEntrega, comprobanteDia: comprobanteDia, generarReporte: function (r) { return generarReporte(r); }, playa: function () { return PL; } };
+window.__propinas = { get D() { return D; }, calc: calc, cajaDe: cajaDe, resumenSector: resumenSector, pendienteHasta: pendienteHasta, diasTrabajados: diasTrabajados, repartir: repartir, desglose: desglose, textoBilletes: textoBilletes, registrarEntrega: registrarEntrega, anularEntrega: anularEntrega, guardarEmpleado: guardarEmpleado, reporteDiario: reporteDiario, reportePeriodo: reportePeriodo, reporteEntrega: reporteEntrega, reportePaquetes: reportePaquetes, comprobanteEntrega: comprobanteEntrega, guardarRecibo: guardarRecibo, recibio: recibio, fichaEmpleado: fichaEmpleado, pagosVisibles: pagosVisibles, registrarRegalo: registrarRegalo, registrarRendicionV: registrarRendicionV, guardarRendicionV: guardarRendicionV, turnoValores: turnoValores, totalV: totalV, efectivoV: efectivoV, imprimirValores: imprimirValores, ticketValores: ticketValores, armarSobres: armarSobres, ventanaSobres: ventanaSobres, leerCumples: leerCumples, emparejarCumples: emparejarCumples, anularRegalo: anularRegalo, cumplesCerca: cumplesCerca, cumplesSemana: cumplesSemana, diasHastaCumple: diasHastaCumple, saldoCaja: saldoCaja, migrar: migrar, guardarAhora: guardarAhora, ir: ir, filasMovimientos: filasMovimientos, carpeta: function () { return CARP; }, escribirCarpeta: escribirCarpeta, nube: function () { return NUBE; }, subirNube: subirNube, registrarCarga: registrarCarga, registrarPaquete: registrarPaquete, arqueo: arqueo, anularPaquetes: anularPaquetes, csvTexto: csvTexto, unirDocs: unirDocs, turnoYFecha: function () { return turnoYFecha(); }, registrarObsPaquete: registrarObsPaquete, estadoPaq: estadoPaq, totalEfectivo: totalEfectivo, ticketPaquete: ticketPaquete, controlDia: controlDia, paqList: paqList, registrarCorreccion: registrarCorreccion, construirCargas: construirCargas, comprobanteEntrega: comprobanteEntrega, comprobanteDia: comprobanteDia, generarReporte: function (r) { return generarReporte(r); }, playa: function () { return PL; } };
 if (/^https?:$/.test(location.protocol)) document.body.classList.add('bloq');
 /* Si algo del arranque se traba o falla, la pantalla nunca queda en blanco: se muestra la app y un aviso con el paso. */
 function destrabar(motivo) {
@@ -3100,7 +3150,7 @@ iniciarAlmacenamiento().then(function () {
   return conTiempo(carpetaIniciar(), 8000, null, 'carpeta de la PC').then(function () {
     if (ARR.lentos.indexOf('carpeta de la PC') >= 0 && CARP.h) { CARP.estado = 'permiso'; CARP.error = 'La carpeta no respondió al abrir'; }
     pie(); if (ACT === 'inicio' || ACT === 'ajustes') refrescar(); ARR.paso = 'nube';
-  }).then(nubeIniciar).then(function () { ARR.paso = 'listo'; document.body.classList.remove('bloq'); menu(); pie(); if (esPlaya()) ir('playa'); else refrescar(); if (ARR.lentos.length) toast('Aviso: tardó en responder ' + ARR.lentos.join(', ') + '. Se siguió igual.', 'err'); });
+  }).then(nubeIniciar).then(function () { ARR.paso = 'listo'; document.body.classList.remove('bloq'); menu(); pie(); if (esPlaya()) ir('playa'); else if (esValores()) ir('valores'); else refrescar(); if (ARR.lentos.length) toast('Aviso: tardó en responder ' + ARR.lentos.join(', ') + '. Se siguió igual.', 'err'); });
 }).catch(function (e) { document.body.classList.remove('bloq'); guardadoOK = false; pie(); ir('inicio'); toast('No se pudieron leer los datos guardados: ' + e.message, 'err'); });
 })();
 </script>
