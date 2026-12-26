@@ -134,23 +134,25 @@ async function manejarValores(req, res, q, op) {
   if (req.method !== 'POST') return enviar(res, 405, { error: 'Método no permitido.' });
   const b = await leerCuerpo(req), ts = ahoraAR(), quien = 'Usuario VALORES';
   if (op === 'valor') {
+    const [act, cfg] = await redis([['HGET', VAL, b.id], ['GET', VALCFG]]);
+    const prev = act ? JSON.parse(act) : null, tf = turnoAR();
+    // fecha, turno y estación no los elige el usuario: nueva = los de la hora de Argentina; corrección = los de la rendición original
+    Object.assign(b, prev ? { fecha: prev.fecha, turno: prev.turno, sector: prev.sector, estacion: prev.estacion } : { fecha: tf.f, turno: tf.turno, estacion: cfg || 'YPF Alberti' });
     const l = limpiarV(b); if (l.error) return enviar(res, 400, { error: l.error });
-    const [act] = await redis([['HGET', VAL, b.id]]);
     if (!act) {
       const r = Object.assign({ id: b.id, creado: ts, quien, ed: 0, hist: [] }, l.r);
       const [nuevo] = await redis([['HSETNX', VAL, b.id, JSON.stringify(r)]]);
       if (!nuevo) { const [ya] = await redis([['HGET', VAL, b.id]]); return enviar(res, 200, { valor: JSON.parse(ya), dup: true }); }
-      if (l.r.estacion) await redis([['SET', VALCFG, l.r.estacion]]);
       return enviar(res, 200, { valor: r, nuevo: true });
     }
-    const r = JSON.parse(act);
+    const r = prev;
     if (r.borrado) return enviar(res, 400, { error: 'Esa rendición está borrada.' });
     if (String(b.base || '') !== String(r.mod || r.creado)) return enviar(res, 409, { error: 'Otra computadora modificó esta rendición mientras la editabas. Se recargó con lo último: revisala y volvé a corregir.', valor: r });
     const c = cambiosV(r, l.r);
     if (!c.length) return enviar(res, 200, { valor: r, sinCambios: true });
     r.hist = r.hist || []; r.hist.push({ ts, quien, cambios: c, antes: { cant: r.cant, tr: r.tr, ga: r.ga, total: totalV(r) } });
     Object.assign(r, l.r); r.ed = (r.ed || 0) + 1; r.mod = ts;
-    await redis([['HSET', VAL, r.id, JSON.stringify(r)]].concat(l.r.estacion ? [['SET', VALCFG, l.r.estacion]] : []));
+    await redis([['HSET', VAL, r.id, JSON.stringify(r)]]);
     return enviar(res, 200, { valor: r });
   }
   if (op === 'valborrar') {
